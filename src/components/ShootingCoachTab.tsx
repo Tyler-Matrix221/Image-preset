@@ -5,10 +5,12 @@ import {
   Eye,
   EyeOff,
   FlipHorizontal2,
+  Grid3x3,
   ImagePlus,
   Loader2,
   Palette,
   RefreshCw,
+  Smartphone,
   Sparkles,
   Upload,
   X,
@@ -25,6 +27,7 @@ import {
   type DynamicSkeleton,
   type ModelGender,
   type PoseSuggestion,
+  type ShootingDevice,
   type ShootingGuideResult,
   type SuggestedCrop,
 } from '@/lib/geminiApi';
@@ -77,7 +80,9 @@ export default function ShootingCoachTab({
   const [skeletonOffset, setSkeletonOffset] = useState({ dx: 0, dy: 0 });
   const [flipPose, setFlipPose] = useState(false);
   const [showOverlay, setShowOverlay] = useState(false);
+  const [showGrid, setShowGrid] = useState(false);
   const [showAllPoses, setShowAllPoses] = useState(false);
+  const [deviceType, setDeviceType] = useState<ShootingDevice>('phone');
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -140,6 +145,14 @@ export default function ShootingCoachTab({
 
     const exif = await readBasicExif(file);
     setSceneExif(exif);
+    if (exif?.cameraModel) {
+      const m = exif.cameraModel.toLowerCase();
+      if (/(canon|sony|ilce|nikon|fujifilm|leica|lumix|olympus|eos|pentax)/.test(m)) {
+        setDeviceType('camera');
+      } else if (/(iphone|samsung|sm-|pixel|xiaomi|oppo|vivo|redmi|realme|huawei)/.test(m)) {
+        setDeviceType('phone');
+      }
+    }
   };
 
   const handleSelectRef = async (file: File) => {
@@ -200,6 +213,7 @@ export default function ShootingCoachTab({
         referenceImage: refImg,
         exif: sceneExif,
         modelGender,
+        deviceType,
         previousPoseTitles,
       });
 
@@ -207,6 +221,7 @@ export default function ShootingCoachTab({
       setGuide(result);
       setAnalyzedGender(modelGender);
       setShowOverlay(true);
+      setShowGrid(true);
       setShowAllPoses(false);
       setCropPreviewActive(false);
 
@@ -477,6 +492,50 @@ export default function ShootingCoachTab({
                 className="h-full w-full rounded-xl object-contain"
               />
 
+              {/* Lưới bố cục (1/3, Đường dẫn, Đối xứng, Đường chéo, Khung trong khung) */}
+              {showGrid && (
+                <svg
+                  viewBox="0 0 100 100"
+                  preserveAspectRatio="none"
+                  className="pointer-events-none absolute inset-0 h-full w-full"
+                >
+                  {(!guide?.gridOverlay ||
+                    guide.gridOverlay === 'rule-of-thirds' ||
+                    guide.gridOverlay === 'leading-line') && (
+                    <g stroke="rgba(255,255,255,0.42)" strokeWidth="0.35">
+                      <line x1="33.33" y1="0" x2="33.33" y2="100" />
+                      <line x1="66.66" y1="0" x2="66.66" y2="100" />
+                      <line x1="0" y1="33.33" x2="100" y2="33.33" />
+                      <line x1="0" y1="66.66" x2="100" y2="66.66" />
+                    </g>
+                  )}
+                  {guide?.gridOverlay === 'diagonal' && (
+                    <g stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" strokeDasharray="1.5 1.5">
+                      <line x1="0" y1="0" x2="100" y2="100" />
+                      <line x1="100" y1="0" x2="0" y2="100" />
+                    </g>
+                  )}
+                  {guide?.gridOverlay === 'symmetry' && (
+                    <g stroke="rgba(255,255,255,0.45)" strokeWidth="0.35" strokeDasharray="1.5 1.5">
+                      <line x1="50" y1="0" x2="50" y2="100" />
+                      <line x1="0" y1="50" x2="100" y2="50" />
+                    </g>
+                  )}
+                  {guide?.gridOverlay === 'frame-in-frame' && (
+                    <rect
+                      x="12"
+                      y="10"
+                      width="76"
+                      height="80"
+                      fill="none"
+                      stroke="rgba(253,224,71,0.55)"
+                      strokeWidth="0.45"
+                      strokeDasharray="2 1.5"
+                    />
+                  )}
+                </svg>
+              )}
+
               {/* Khung lưới 1/3 đề xuất crop góc chụp */}
               {!cropPreviewActive && guide?.suggestedCrop && (
                 <div
@@ -701,6 +760,19 @@ export default function ShootingCoachTab({
               )}
               <button
                 type="button"
+                onClick={() => setShowGrid((g) => !g)}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-xs transition-colors ${
+                  showGrid
+                    ? 'border-amber-400 bg-amber-400/90 text-zinc-950 font-semibold'
+                    : 'border-white/20 bg-zinc-950/70 text-white hover:bg-zinc-900'
+                }`}
+                title="Bật/tắt lưới canh bố cục"
+              >
+                <Grid3x3 size={12} />
+                <span>Lưới</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowOverlay((s) => !s)}
                 className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
               >
@@ -781,30 +853,62 @@ export default function ShootingCoachTab({
               </div>
             </div>
 
-            {/* Chọn nhanh giới tính/loại mẫu + Nút AI phân tích */}
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11.5px] font-semibold text-zinc-600">Người mẫu:</span>
-              <div className="flex flex-1 rounded-xl bg-zinc-100 p-0.5 text-[11.5px] font-medium">
-                {(
-                  [
-                    { id: 'female', label: 'Nữ' },
-                    { id: 'male', label: 'Nam' },
-                    { id: 'couple', label: 'Cặp đôi' },
-                  ] as const
-                ).map((item) => (
+            {/* Chọn nhanh Thiết bị + Người mẫu */}
+            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+              <div className="flex flex-1 items-center justify-between gap-2">
+                <span className="shrink-0 text-[11.5px] font-semibold text-zinc-600">Thiết bị:</span>
+                <div className="flex flex-1 rounded-xl bg-zinc-100 p-0.5 text-[11.5px] font-medium">
                   <button
-                    key={item.id}
                     type="button"
-                    onClick={() => setModelGender(item.id)}
-                    className={`flex-1 rounded-lg py-1 transition-all ${
-                      modelGender === item.id
+                    onClick={() => setDeviceType('phone')}
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-lg py-1 transition-all ${
+                      deviceType === 'phone'
                         ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
                         : 'text-zinc-500 hover:text-zinc-800'
                     }`}
                   >
-                    {item.label}
+                    <Smartphone size={12} />
+                    <span>Điện thoại</span>
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setDeviceType('camera')}
+                    className={`flex flex-1 items-center justify-center gap-1 rounded-lg py-1 transition-all ${
+                      deviceType === 'camera'
+                        ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
+                        : 'text-zinc-500 hover:text-zinc-800'
+                    }`}
+                  >
+                    <Camera size={12} />
+                    <span>Máy ảnh</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-1 items-center justify-between gap-2">
+                <span className="shrink-0 text-[11.5px] font-semibold text-zinc-600">Người mẫu:</span>
+                <div className="flex flex-1 rounded-xl bg-zinc-100 p-0.5 text-[11.5px] font-medium">
+                  {(
+                    [
+                      { id: 'female', label: 'Nữ' },
+                      { id: 'male', label: 'Nam' },
+                      { id: 'couple', label: 'Cặp đôi' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setModelGender(item.id)}
+                      className={`flex-1 rounded-lg py-1 transition-all ${
+                        modelGender === item.id
+                          ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
+                          : 'text-zinc-500 hover:text-zinc-800'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
 
@@ -906,40 +1010,66 @@ export default function ShootingCoachTab({
               </div>
             )}
 
-            {/* Kết quả gợi ý thông số máy ảnh & góc chụp từ AI */}
+            {/* Kết quả gợi ý thông số thiết bị & góc chụp từ AI */}
             {guide && (
               <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50/80 p-2.5 sm:p-3 text-[11.5px] sm:text-[12px]">
-                <div className="grid grid-cols-5 gap-1 sm:gap-1.5 text-center">
-                  <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
-                    <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Khẩu</div>
-                    <div className="font-bold text-zinc-900">{guide.cameraSettings.aperture}</div>
+                {deviceType === 'phone' && guide.phoneSettings ? (
+                  <div className="grid grid-cols-4 gap-1 sm:gap-1.5 text-center">
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Zoom</div>
+                      <div className="font-bold text-amber-700">{guide.phoneSettings.zoom}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Chế độ</div>
+                      <div className="font-bold text-zinc-900 truncate">{guide.phoneSettings.mode}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Bù sáng</div>
+                      <div className="font-bold text-zinc-900">{guide.phoneSettings.ev}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Bố cục</div>
+                      <div className="font-bold text-zinc-900 truncate">{guide.phoneSettings.composition}</div>
+                    </div>
                   </div>
-                  <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
-                    <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Tốc</div>
-                    <div className="font-bold text-zinc-900">{guide.cameraSettings.shutterSpeed}</div>
+                ) : (
+                  <div className="grid grid-cols-5 gap-1 sm:gap-1.5 text-center">
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Khẩu</div>
+                      <div className="font-bold text-zinc-900">{guide.cameraSettings.aperture}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">Tốc</div>
+                      <div className="font-bold text-zinc-900">{guide.cameraSettings.shutterSpeed}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">ISO</div>
+                      <div className="font-bold text-zinc-900">{guide.cameraSettings.iso}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">WB</div>
+                      <div className="font-bold text-zinc-900">{guide.cameraSettings.whiteBalance}</div>
+                    </div>
+                    <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
+                      <div className="text-[9.5px] sm:text-[10px] text-zinc-400">EV</div>
+                      <div className="font-bold text-zinc-900">{guide.cameraSettings.ev}</div>
+                    </div>
                   </div>
-                  <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
-                    <div className="text-[9.5px] sm:text-[10px] text-zinc-400">ISO</div>
-                    <div className="font-bold text-zinc-900">{guide.cameraSettings.iso}</div>
-                  </div>
-                  <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
-                    <div className="text-[9.5px] sm:text-[10px] text-zinc-400">WB</div>
-                    <div className="font-bold text-zinc-900">{guide.cameraSettings.whiteBalance}</div>
-                  </div>
-                  <div className="rounded-lg bg-white p-1 sm:p-1.5 border border-zinc-200/70">
-                    <div className="text-[9.5px] sm:text-[10px] text-zinc-400">EV</div>
-                    <div className="font-bold text-zinc-900">{guide.cameraSettings.ev}</div>
-                  </div>
-                </div>
+                )}
 
                 <div className="space-y-1 leading-snug text-zinc-700">
-                  <p>
-                    <span className="font-semibold text-zinc-900">Ánh sáng:</span>{' '}
-                    {guide.lightingSummary}
-                  </p>
+                  {guide.dontDo && (
+                    <p className="rounded-lg bg-rose-50 px-2 py-1 text-rose-900">
+                      <span className="font-semibold">Tránh lỗi:</span> {guide.dontDo}
+                    </p>
+                  )}
                   <p>
                     <span className="font-semibold text-zinc-900">Chỉnh góc:</span>{' '}
                     {guide.angleAdvice}
+                  </p>
+                  <p>
+                    <span className="font-semibold text-zinc-900">Ánh sáng:</span>{' '}
+                    {guide.lightingSummary}
                   </p>
                 </div>
               </div>
