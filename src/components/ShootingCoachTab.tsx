@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  ChevronDown,
   Crop,
   Eye,
   EyeOff,
@@ -8,11 +9,14 @@ import {
   Grid3x3,
   ImagePlus,
   Loader2,
+  MapPin,
+  MoreHorizontal,
   Palette,
   RefreshCw,
   Smartphone,
   Sparkles,
   Upload,
+  Users,
   X,
   ZoomIn,
 } from 'lucide-react';
@@ -83,6 +87,9 @@ export default function ShootingCoachTab({
   const [showGrid, setShowGrid] = useState(false);
   const [showAllPoses, setShowAllPoses] = useState(false);
   const [deviceType, setDeviceType] = useState<ShootingDevice>('phone');
+  const [targetPoint, setTargetPoint] = useState<{ xPercent: number; yPercent: number } | null>(null);
+  const [userNote, setUserNote] = useState('');
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -140,6 +147,8 @@ export default function ShootingCoachTab({
     setShowOverlay(false);
     setGuide(null);
     setAnalyzedGender(null);
+    setTargetPoint(null);
+    setMoreMenuOpen(false);
     setPosePos({ x: 50, y: 54, scale: 0.9 });
     setSkeletonOffset({ dx: 0, dy: 0 });
 
@@ -214,6 +223,8 @@ export default function ShootingCoachTab({
         exif: sceneExif,
         modelGender,
         deviceType,
+        targetPoint,
+        userNote,
         previousPoseTitles,
       });
 
@@ -465,9 +476,20 @@ export default function ShootingCoachTab({
                 draggingPoseRef.current = false;
                 dragStartRef.current = null;
               }}
+              onClick={(e) => {
+                setMoreMenuOpen(false);
+                if (draggingPoseRef.current) return;
+                const el = stageRef.current;
+                if (!el) return;
+                const rect = el.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return;
+                const xPercent = Math.min(92, Math.max(8, ((e.clientX - rect.left) / rect.width) * 100));
+                const yPercent = Math.min(92, Math.max(8, ((e.clientY - rect.top) / rect.height) * 100));
+                setTargetPoint({ xPercent, yPercent });
+              }}
               className={`relative flex items-center justify-center overflow-hidden rounded-xl select-none ${
                 imgBoxSize ? '' : 'max-h-full max-w-full'
-              } ${showOverlay ? 'touch-none cursor-move' : ''}`}
+              } ${showOverlay ? 'touch-none cursor-move' : 'cursor-crosshair'}`}
             >
               <img
                 ref={imgRef}
@@ -700,6 +722,31 @@ export default function ShootingCoachTab({
                 </div>
               ) : null}
 
+              {/* Ghim điểm vị trí muốn chụp khi người dùng chạm lên ảnh */}
+              {targetPoint && (
+                <div
+                  className="pointer-events-auto absolute z-20 -translate-x-1/2 -translate-y-full"
+                  style={{ left: `${targetPoint.xPercent}%`, top: `${targetPoint.yPercent}%` }}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-1 rounded-full border border-amber-300 bg-zinc-950/85 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300 shadow-lg backdrop-blur-xs">
+                    <MapPin size={11} className="shrink-0 text-amber-400" />
+                    <span>Vị trí chụp</span>
+                    <button
+                      type="button"
+                      onClick={() => setTargetPoint(null)}
+                      className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-white/15 hover:text-white"
+                      title="Xóa điểm vị trí"
+                      aria-label="Xóa điểm vị trí"
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                  <div className="mx-auto h-2 w-0.5 bg-amber-400" />
+                  <div className="mx-auto h-2 w-2 rounded-full border border-white bg-amber-400 shadow" />
+                </div>
+              )}
+
               {/* Dòng hướng dẫn tạo dáng cho model đọc */}
               {showOverlay && (
                 <div className="pointer-events-none absolute left-3 right-3 top-2 flex justify-center">
@@ -730,64 +777,95 @@ export default function ShootingCoachTab({
               </button>
             )}
 
-            {/* Nút điều khiển nhanh góc dưới phải ảnh */}
-            <div className="absolute bottom-3 right-3 z-10 flex flex-wrap items-center justify-end gap-1.5">
-              {croppedUrl && (
+            {/* Gợi ý chạm ảnh chọn vị trí (khi chưa ghim và chưa có PiP) */}
+            {!targetPoint && !guide && !refUrl && (
+              <div className="pointer-events-none absolute bottom-3 left-3 z-10 rounded-full bg-zinc-950/65 px-2.5 py-1 text-[10.5px] font-medium text-white/90 backdrop-blur-xs">
+                📍 Chạm vào ảnh để chọn vị trí chụp
+              </div>
+            )}
+
+            {/* Nút điều khiển tối giản góc dưới phải ảnh */}
+            <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1.5">
+              {(guide || refSkeleton || showAllPoses) && (
                 <button
                   type="button"
-                  onClick={handleToggleCropPreview}
-                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-semibold backdrop-blur-xs transition-colors ${
-                    cropPreviewActive
-                      ? 'border-amber-400 bg-amber-400 text-zinc-950'
-                      : 'border-white/20 bg-zinc-950/70 text-white hover:bg-zinc-900'
-                  }`}
-                  title="Xem thử ảnh sau khi crop & cân góc theo gợi ý AI"
+                  onClick={() => setShowOverlay((s) => !s)}
+                  className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
                 >
-                  <Crop size={12} />
-                  <span>{cropPreviewActive ? 'Ảnh gốc' : 'Góc crop mẫu'}</span>
+                  {showOverlay ? <EyeOff size={12} /> : <Eye size={12} />}
+                  <span>{showOverlay ? 'Ẩn dáng' : 'Hiện dáng'}</span>
                 </button>
               )}
-              {showOverlay && (
-                <button
-                  type="button"
-                  onClick={() => setFlipPose((f) => !f)}
-                  className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
-                  title="Đảo hướng xoay người trái/phải vào tâm khung hình"
-                >
-                  <FlipHorizontal2 size={12} />
-                  <span>Lật hướng</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowGrid((g) => !g)}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-xs transition-colors ${
-                  showGrid
-                    ? 'border-amber-400 bg-amber-400/90 text-zinc-950 font-semibold'
-                    : 'border-white/20 bg-zinc-950/70 text-white hover:bg-zinc-900'
-                }`}
-                title="Bật/tắt lưới canh bố cục"
-              >
-                <Grid3x3 size={12} />
-                <span>Lưới</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowOverlay((s) => !s)}
-                className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
-              >
-                {showOverlay ? <EyeOff size={12} /> : <Eye size={12} />}
-                <span>{showOverlay ? 'Ẩn dáng' : 'Hiện dáng'}</span>
-              </button>
               <button
                 type="button"
                 onClick={() => galleryInputRef.current?.click()}
-                className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/70 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
+                className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
                 title="Đổi ảnh bối cảnh khác"
               >
                 <RefreshCw size={12} />
                 <span>Đổi ảnh</span>
               </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setMoreMenuOpen((o) => !o)}
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-full border backdrop-blur-xs transition-colors ${
+                    moreMenuOpen
+                      ? 'border-amber-400 bg-amber-400 text-zinc-950'
+                      : 'border-white/20 bg-zinc-950/75 text-white hover:bg-zinc-900'
+                  }`}
+                  title="Tùy chọn hiển thị trên ảnh (Lưới, Lật hướng, Crop)"
+                  aria-label="Tùy chọn hiển thị"
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+                {moreMenuOpen && (
+                  <div className="absolute bottom-9 right-0 z-30 w-40 overflow-hidden rounded-xl border border-zinc-200 bg-white py-1 text-[12px] font-medium text-zinc-800 shadow-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowGrid((g) => !g);
+                        setMoreMenuOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-zinc-50"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Grid3x3 size={13} className="text-zinc-500" />
+                        Lưới bố cục
+                      </span>
+                      {showGrid && <span className="text-[10px] font-bold text-amber-600">Bật</span>}
+                    </button>
+                    {showOverlay && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFlipPose((f) => !f);
+                          setMoreMenuOpen(false);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-zinc-50"
+                      >
+                        <FlipHorizontal2 size={13} className="text-zinc-500" />
+                        Lật hướng dáng
+                      </button>
+                    )}
+                    {croppedUrl && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handleToggleCropPreview();
+                          setMoreMenuOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-zinc-50"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Crop size={13} className="text-zinc-500" />
+                          {cropPreviewActive ? 'Về ảnh gốc' : 'Xem góc crop'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           </div>
 
@@ -853,66 +931,106 @@ export default function ShootingCoachTab({
               </div>
             </div>
 
-            {/* Chọn nhanh Thiết bị + Người mẫu */}
-            <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-              <div className="flex flex-1 items-center justify-between gap-2">
-                <span className="shrink-0 text-[11.5px] font-semibold text-zinc-600">Thiết bị:</span>
-                <div className="flex flex-1 rounded-xl bg-zinc-100 p-0.5 text-[11.5px] font-medium">
-                  <button
-                    type="button"
-                    onClick={() => setDeviceType('phone')}
-                    className={`flex flex-1 items-center justify-center gap-1 rounded-lg py-1 transition-all ${
-                      deviceType === 'phone'
-                        ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
-                        : 'text-zinc-500 hover:text-zinc-800'
-                    }`}
-                  >
-                    <Smartphone size={12} />
-                    <span>Điện thoại</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDeviceType('camera')}
-                    className={`flex flex-1 items-center justify-center gap-1 rounded-lg py-1 transition-all ${
-                      deviceType === 'camera'
-                        ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
-                        : 'text-zinc-500 hover:text-zinc-800'
-                    }`}
-                  >
-                    <Camera size={12} />
-                    <span>Máy ảnh</span>
-                  </button>
-                </div>
+            {/* 2 Dropdown rõ ràng (Thiết bị & Đối tượng mẫu) + Ghi chú vị trí ngắn gọn */}
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="block">
+                  <span className="mb-1 block text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Thiết bị chụp
+                  </span>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">
+                      {deviceType === 'phone' ? <Smartphone size={14} /> : <Camera size={14} />}
+                    </span>
+                    <select
+                      value={deviceType}
+                      onChange={(e) => setDeviceType(e.target.value as ShootingDevice)}
+                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-8 pr-7 text-[12.5px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
+                      aria-label="Chọn thiết bị chụp"
+                    >
+                      <option value="phone">Điện thoại</option>
+                      <option value="camera">Máy ảnh</option>
+                    </select>
+                    <ChevronDown
+                      size={14}
+                      className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+                    />
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
+                    Đối tượng mẫu
+                  </span>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">
+                      <Users size={14} />
+                    </span>
+                    <select
+                      value={modelGender}
+                      onChange={(e) => setModelGender(e.target.value as ModelGender)}
+                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-8 pr-7 text-[12.5px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
+                      aria-label="Chọn đối tượng mẫu"
+                    >
+                      <option value="female">Nữ</option>
+                      <option value="male">Nam</option>
+                      <option value="couple">Cặp đôi</option>
+                      <option value="child">Trẻ em</option>
+                      <option value="elderly">Người cao tuổi</option>
+                    </select>
+                    <ChevronDown
+                      size={14}
+                      className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+                    />
+                  </div>
+                </label>
               </div>
 
-              <div className="flex flex-1 items-center justify-between gap-2">
-                <span className="shrink-0 text-[11.5px] font-semibold text-zinc-600">Người mẫu:</span>
-                <div className="flex flex-1 rounded-xl bg-zinc-100 p-0.5 text-[11.5px] font-medium">
-                  {(
-                    [
-                      { id: 'female', label: 'Nữ' },
-                      { id: 'male', label: 'Nam' },
-                      { id: 'couple', label: 'Cặp đôi' },
-                    ] as const
-                  ).map((item) => (
+              {/* Ghi chú vị trí / tư thế mong muốn (tùy chọn) + chip nhanh */}
+              <div className="flex items-center gap-1.5">
+                <div className="relative flex-1">
+                  <input
+                    type="text"
+                    value={userNote}
+                    maxLength={80}
+                    onChange={(e) => setUserNote(e.target.value)}
+                    placeholder={
+                      targetPoint
+                        ? 'Đã ghim 📍 trên ảnh · thêm ghi chú nếu muốn...'
+                        : 'Chạm ảnh chọn chỗ hoặc gõ ngắn (vd: ngồi ghế)...'
+                    }
+                    className="h-8 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-amber-400 focus:bg-white focus:outline-none"
+                  />
+                </div>
+                {(['Ngồi', 'Đứng', 'Tựa'] as const).map((chip) => {
+                  const active = userNote.toLowerCase().includes(chip.toLowerCase());
+                  return (
                     <button
-                      key={item.id}
+                      key={chip}
                       type="button"
-                      onClick={() => setModelGender(item.id)}
-                      className={`flex-1 rounded-lg py-1 transition-all ${
-                        modelGender === item.id
-                          ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
-                          : 'text-zinc-500 hover:text-zinc-800'
+                      onClick={() =>
+                        setUserNote((prev) =>
+                          active
+                            ? prev.replace(new RegExp(`\\b${chip}\\b`, 'i'), '').trim()
+                            : prev.trim()
+                            ? `${chip}, ${prev.trim()}`
+                            : chip,
+                        )
+                      }
+                      className={`h-8 shrink-0 rounded-xl border px-2.5 text-[11.5px] font-medium transition-colors ${
+                        active
+                          ? 'border-amber-400 bg-amber-50 text-amber-900 font-semibold'
+                          : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
                       }`}
                     >
-                      {item.label}
+                      {chip}
                     </button>
-                  ))}
-                </div>
+                  );
+                })}
               </div>
             </div>
 
-            {/* Nhắc tạo lại tư thế khi đổi đối tượng mẫu (Nam / Nữ / Cặp đôi) */}
+            {/* Nhắc tạo lại tư thế khi đổi đối tượng mẫu */}
             {guide && analyzedGender && analyzedGender !== modelGender && (
               <button
                 type="button"
@@ -923,8 +1041,16 @@ export default function ShootingCoachTab({
                 <RefreshCw size={13} className={isAnalyzing ? 'animate-spin' : ''} />
                 <span>
                   Đã đổi sang{' '}
-                  {modelGender === 'male' ? 'Nam' : modelGender === 'couple' ? 'Cặp đôi' : 'Nữ'} —
-                  Bấm để tạo lại tư thế phù hợp
+                  {modelGender === 'male'
+                    ? 'Nam'
+                    : modelGender === 'couple'
+                    ? 'Cặp đôi'
+                    : modelGender === 'child'
+                    ? 'Trẻ em'
+                    : modelGender === 'elderly'
+                    ? 'Người cao tuổi'
+                    : 'Nữ'}{' '}
+                  — Bấm để tạo lại tư thế phù hợp
                 </span>
               </button>
             )}
