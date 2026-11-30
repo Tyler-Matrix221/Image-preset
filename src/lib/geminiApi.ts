@@ -11,6 +11,7 @@ import {
 import { POSE_TEMPLATES } from '@/rules/poseTemplates';
 import type { PhotoExif } from '@/lib/exifReader';
 import { getFirebaseIdToken } from '@/lib/firebaseAuth';
+import { buildSamStyleReferencePrompt, type GridOverlayType } from '@/rules/samAngles';
 
 export const GEMINI_STORAGE_KEY = 'gemini_api_key';
 
@@ -776,10 +777,21 @@ export interface SuggestedCrop {
   rotateDeg: number;
 }
 
+export type ModelGender = 'female' | 'male' | 'couple';
+export type ShootingDevice = 'phone' | 'camera';
+
 export interface ShootingGuideResult {
   lightingSummary: string;
   angleAdvice: string;
+  dontDo?: string;
+  gridOverlay?: GridOverlayType;
   sceneVisualPrompt?: string;
+  phoneSettings?: {
+    zoom: string;
+    mode: string;
+    ev: string;
+    composition: string;
+  };
   cameraSettings: {
     aperture: string;
     shutterSpeed: string;
@@ -791,28 +803,28 @@ export interface ShootingGuideResult {
   suggestedCrop?: SuggestedCrop;
 }
 
-export type ModelGender = 'female' | 'male' | 'couple';
-
 export interface AnalyzeSceneOptions {
   sceneImage: HTMLImageElement | HTMLCanvasElement;
   referenceImage?: HTMLImageElement | HTMLCanvasElement | null;
   exif?: PhotoExif | null;
   modelGender?: ModelGender;
+  deviceType?: ShootingDevice;
   previousPoseTitles?: string[];
   apiKey?: string;
 }
 
 /**
  * Phân tích ảnh bối cảnh (kèm EXIF và ảnh mẫu góc nếu có) để gợi ý:
- * 1. Thông số máy ảnh (Khẩu độ, Tốc độ, ISO, Cân bằng trắng, EV)
- * 2. Góc máy & bố cục cần điều chỉnh
- * 3. 3–4 tư thế tạo dáng phù hợp kèm tọa độ đặt khung SVG nét trắng.
+ * 1. Thông số cho Điện thoại (Zoom, Chế độ, EV, Bố cục) hoặc Máy ảnh (Khẩu, Tốc, ISO, WB, EV)
+ * 2. Góc máy, lỗi cần tránh & lưới bố cục (tham khảo bộ 717 bí kíp Sam Nguyễn)
+ * 3. 4 tư thế tạo dáng phù hợp kèm tọa độ khung xương.
  */
 export async function analyzeShootingScene({
   sceneImage,
   referenceImage,
   exif,
   modelGender = 'female',
+  deviceType = 'phone',
   previousPoseTitles,
   apiKey,
 }: AnalyzeSceneOptions): Promise<ShootingGuideResult> {
@@ -823,6 +835,7 @@ export async function analyzeShootingScene({
 
   const thumbScene = await createGeminiThumbnail(sceneImage, 512);
   const thumbRef = referenceImage ? await createGeminiThumbnail(referenceImage, 512) : null;
+  const samStyleRef = await buildSamStyleReferencePrompt(modelGender, 12);
 
   const poseCatalog = POSE_TEMPLATES.map(
     (p) => `- "${p.id}" (${p.name}): ${p.visualDescription}`,
@@ -831,6 +844,11 @@ export async function analyzeShootingScene({
   const exifNote = exif
     ? `Current test shot EXIF metadata: ISO ${exif.iso ?? 'unknown'}, Aperture f/${exif.fNumber ?? 'unknown'}, Shutter ${exif.exposureTime ?? 'unknown'}, Focal ${exif.focalLength ?? 'unknown'}mm, Camera: ${exif.cameraModel ?? 'unknown'}.`
     : 'No EXIF metadata available.';
+
+  const deviceNote =
+    deviceType === 'phone'
+      ? 'Photographer device is a SMARTPHONE (iPhone/Android): give practical phone zoom ("0.5x", "1x", "2x", "3x", or "5x"), shooting mode ("Chân dung" or "Ảnh thường"), touch EV ("-0.3 EV", "0.0 EV", "+0.3 EV"), and foreground/background framing tricks (avoiding messy backgrounds, using 3x/5x compression or blurred foreground).'
+      : 'Photographer device is a DEDICATED CAMERA (Mirrorless/DSLR): give exact Aperture, Shutter Speed, ISO, WB, EV and recommended focal length (e.g. 35mm, 50mm, 85mm) in angleAdvice.';
 
   const modelNote =
     modelGender === 'male'
@@ -844,19 +862,32 @@ You are a professional portrait & lifestyle photographer coaching a beginner on 
 Image 1 is the current SCENE / TEST SHOT taken by the user.
 ${thumbRef ? 'Image 2 is a REFERENCE photo whose composition, camera angle, or pose the user wants to replicate in Image 1.' : ''}
 ${exifNote}
+${deviceNote}
 ${modelNote}
 
+${
+  samStyleRef
+    ? `PRACTICAL COMPOSITION PLAYBOOK (inspired by real mobile/portrait photography lessons — apply these principles when relevant to Image 1: prefer 3x/5x tele compression over cluttered wide 1x shots, use blurred foreground, clean sky/wall backgrounds, rule-of-thirds placement, leading lines, frame-in-frame):\n${samStyleRef}\n`
+    : ''
+}
 Analyze Image 1 carefully and return practical, easy-to-follow guidance in VIETNAMESE:
 1. "lightingSummary": Brief 1-sentence summary of the lighting & environment (e.g. "Nắng chiều chếch bên phải, hậu cảnh sáng").
-2. "angleAdvice": Concise 1–2 sentences telling the photographer how to adjust camera angle, distance, or framing for better balance (e.g. "Hạ máy thấp ngang hông, bước sang trái 1 bước để tránh cột phía sau và đặt chủ thể ở 1/3 phải").
-3. "sceneVisualPrompt": A concise, vivid English visual description (15–25 words) of the exact background, furniture, colors, and lighting in Image 1 (e.g. "cozy vintage indoor cafe with warm yellow pendant lights, brown leather Chesterfield sofa, vinyl records on wooden shelves").
-3. "cameraSettings": Starting-point camera settings tailored to this lighting:
+2. "dontDo": 1 short, specific Vietnamese sentence warning what common mistake to AVOID in this exact scene (e.g. "Tránh đứng chính giữa khung góc rộng 1x làm lộ nền đất trống và người qua lại rối mắt").
+3. "angleAdvice": Concise 1–2 sentences telling the photographer how to adjust camera angle, zoom/distance, or framing for better balance (e.g. "Chuyển sang 3x, hạ máy ngang eo và bước sang trái 1 bước để đặt chủ thể ở điểm 1/3 phải").
+4. "gridOverlay": Best composition grid for Image 1, MUST be one of: "rule-of-thirds" | "leading-line" | "symmetry" | "diagonal" | "frame-in-frame".
+5. "sceneVisualPrompt": A concise, vivid English visual description (15–25 words) of the exact background, furniture, colors, and lighting in Image 1.
+6. "phoneSettings": Practical smartphone settings tailored to Image 1:
+   - "zoom": e.g. "3x" or "5x" or "1x" or "0.5x"
+   - "mode": e.g. "Chân dung" or "Ảnh thường"
+   - "ev": e.g. "-0.3 EV" or "+0.3 EV"
+   - "composition": short label e.g. "1/3 + Tiền cảnh" or "Đường dẫn"
+7. "cameraSettings": Starting-point dedicated camera settings tailored to this lighting:
    - "aperture": e.g. "f/2.8"
    - "shutterSpeed": e.g. "1/250s"
    - "iso": e.g. "200"
    - "whiteBalance": e.g. "5400K"
    - "ev": e.g. "+0.3 EV"
-4. "poses": Create 4 DIVERSE, trendy poses (inspired by popular Facebook, Instagram & TikTok portrait/lifestyle photography) specifically tailored to Image 1's environment, furniture, and props (e.g. sitting on the sofa with crossed legs, leaning on a wall/table with chin on hand, standing crossed-leg beside furniture, holding a cup/prop, looking back over shoulder). ${
+8. "poses": Create 4 DIVERSE, trendy poses (inspired by popular Facebook, Instagram & TikTok portrait/lifestyle photography) specifically tailored to Image 1's environment, furniture, and props (e.g. sitting on the sofa with crossed legs, leaning on a wall/table with chin on hand, standing crossed-leg beside furniture, holding a cup/prop, looking back over shoulder). ${
     previousPoseTitles && previousPoseTitles.length > 0
       ? `IMPORTANT: The user already saw these poses [${previousPoseTitles.join(', ')}]. Propose 4 COMPLETELY DIFFERENT, fresh pose variations!`
       : ''
@@ -1020,7 +1051,16 @@ CRITICAL RULES:
     }
   }
 
+  const validGrids = new Set<GridOverlayType>([
+    'rule-of-thirds',
+    'leading-line',
+    'symmetry',
+    'diagonal',
+    'frame-in-frame',
+  ]);
+  const rawGrid = String(parsed?.gridOverlay || '').trim() as GridOverlayType;
   const cs = parsed?.cameraSettings || {};
+  const ps = parsed?.phoneSettings || {};
   return {
     lightingSummary:
       typeof parsed?.lightingSummary === 'string'
@@ -1030,10 +1070,21 @@ CRITICAL RULES:
       typeof parsed?.angleAdvice === 'string'
         ? parsed.angleAdvice
         : 'Giữ đường chân trời thẳng và đặt chủ thể theo tỷ lệ 1/3.',
+    dontDo:
+      typeof parsed?.dontDo === 'string' && parsed.dontDo.trim()
+        ? parsed.dontDo.trim()
+        : undefined,
+    gridOverlay: validGrids.has(rawGrid) ? rawGrid : 'rule-of-thirds',
     sceneVisualPrompt:
       typeof parsed?.sceneVisualPrompt === 'string' && parsed.sceneVisualPrompt.trim()
         ? parsed.sceneVisualPrompt.trim()
         : undefined,
+    phoneSettings: {
+      zoom: String(ps.zoom || '2x'),
+      mode: String(ps.mode || 'Chân dung'),
+      ev: String(ps.ev || '0.0 EV'),
+      composition: String(ps.composition || 'Bố cục 1/3'),
+    },
     cameraSettings: {
       aperture: String(cs.aperture || 'f/2.8'),
       shutterSpeed: String(cs.shutterSpeed || '1/250s'),
