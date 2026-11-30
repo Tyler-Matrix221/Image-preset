@@ -871,6 +871,10 @@ ${
     : ''
 }
 Analyze Image 1 carefully and return practical, easy-to-follow guidance in VIETNAMESE:
+0. DEPTH & ORIENTATION CHECK (internal reasoning before writing poses):
+   - Trace the exact 3D depth order from Camera -> Foreground -> Midground -> Background Wall.
+   - Check which side of a desk/table/counter actually has chairs or open floor space!
+   - If a desk/table is pushed up against a wall (so the chair is IN FRONT of the desk, between the camera and the desk, with no space behind the desk), NEVER tell the model to "ngồi phía sau bàn". Instead describe them sitting ON the chair IN FRONT of the desk ("ngồi trên ghế phía trước bàn", "ngồi xoay nghiêng trên ghế, tay đặt ra sau lên mép bàn")!
 1. "lightingSummary": Brief 1-sentence summary of the lighting & environment (e.g. "Nắng chiều chếch bên phải, hậu cảnh sáng").
 2. "dontDo": 1 short, specific Vietnamese sentence warning what common mistake to AVOID in this exact scene (e.g. "Tránh đứng chính giữa khung góc rộng 1x làm lộ nền đất trống và người qua lại rối mắt").
 3. "angleAdvice": Concise 1–2 sentences telling the photographer how to adjust camera angle, zoom/distance, or framing for better balance (e.g. "Chuyển sang 3x, hạ máy ngang eo và bước sang trái 1 bước để đặt chủ thể ở điểm 1/3 phải").
