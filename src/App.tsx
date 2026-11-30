@@ -59,6 +59,7 @@ import {
   subscribeAuth,
   type AuthUser,
 } from '@/lib/firebaseAuth';
+import { startAutoVersionCheck } from '@/lib/versionCheck';
 
 const PREVIEW_MAX_SIDE = 2048;
 const BUILTIN_PRESET_IDS = new Set(PRESETS.map((p) => p.id));
@@ -158,6 +159,10 @@ export default function App() {
     return subscribeAuth((user) => {
       setAuthUser(user);
     });
+  }, []);
+
+  useEffect(() => {
+    return startAutoVersionCheck();
   }, []);
 
   useEffect(() => {
