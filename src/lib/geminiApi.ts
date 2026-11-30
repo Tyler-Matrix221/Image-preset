@@ -777,7 +777,7 @@ export interface SuggestedCrop {
   rotateDeg: number;
 }
 
-export type ModelGender = 'female' | 'male' | 'couple';
+export type ModelGender = 'female' | 'male' | 'couple' | 'child' | 'elderly';
 export type ShootingDevice = 'phone' | 'camera';
 
 export interface ShootingGuideResult {
@@ -809,6 +809,8 @@ export interface AnalyzeSceneOptions {
   exif?: PhotoExif | null;
   modelGender?: ModelGender;
   deviceType?: ShootingDevice;
+  targetPoint?: { xPercent: number; yPercent: number } | null;
+  userNote?: string;
   previousPoseTitles?: string[];
   apiKey?: string;
 }
@@ -825,6 +827,8 @@ export async function analyzeShootingScene({
   exif,
   modelGender = 'female',
   deviceType = 'phone',
+  targetPoint,
+  userNote,
   previousPoseTitles,
   apiKey,
 }: AnalyzeSceneOptions): Promise<ShootingGuideResult> {
@@ -855,7 +859,20 @@ export async function analyzeShootingScene({
       ? 'Subject is a MALE model: favor confident, relaxed masculine poses (broad shoulders, hands in pocket, leaning casually, natural knee stance).'
       : modelGender === 'couple'
       ? 'Subject is a COUPLE (2 people): favor natural, affectionate couple poses (including "couple-standing").'
+      : modelGender === 'child'
+      ? 'Subject is a CHILD (kid): favor playful, natural, joyful candid poses (sitting/playing comfortably, natural curiosity, low eye-level camera angle).'
+      : modelGender === 'elderly'
+      ? 'Subject is an ELDERLY person: favor warm, dignified, comfortable poses (seated comfortably or standing gently with support, soft natural smile, no strenuous bends).'
       : 'Subject is a FEMALE model: favor graceful, flattering feminine poses (S-curve, soft shoulder tilt, gentle hand near hair/face/prop, crossed or stepped leg).';
+
+  const anchorNote = targetPoint
+    ? `TARGET SHOOTING SPOT: The photographer tapped (${Math.round(targetPoint.xPercent)}%, ${Math.round(targetPoint.yPercent)}%) on Image 1 (0%=left/top, 100%=right/bottom). ALL 4 poses MUST be positioned and interacting specifically with the object/furniture/area at (${Math.round(targetPoint.xPercent)}%, ${Math.round(targetPoint.yPercent)}%)!`
+    : '';
+
+  const cleanUserNote = userNote?.trim().slice(0, 80);
+  const userNoteLine = cleanUserNote
+    ? `USER REQUEST NOTE: "${cleanUserNote}". Prioritize this exact pose/action/prop!`
+    : '';
 
   const promptText = `
 You are a professional portrait & lifestyle photographer coaching a beginner on location.
@@ -864,6 +881,8 @@ ${thumbRef ? 'Image 2 is a REFERENCE photo whose composition, camera angle, or p
 ${exifNote}
 ${deviceNote}
 ${modelNote}
+${anchorNote}
+${userNoteLine}
 
 ${
   samStyleRef
