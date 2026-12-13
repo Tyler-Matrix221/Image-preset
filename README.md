@@ -15,6 +15,8 @@
   - **Khớp màu ảnh mẫu (Color Match):** So sánh ảnh hiện tại với ảnh mẫu để bù trừ màu tự động.
   - Hỗ trợ **5 lượt AI miễn phí/ngày** qua Cloudflare Worker Proxy (`cloudflare-worker/`), hoặc nhập API Key cá nhân trong Cài đặt.
 - **Tinh chỉnh thủ công & Lịch sử:** 10 thanh ánh sáng/màu sắc + HSL 8 dải màu + nút Hoàn tác / Làm lại (Undo / Redo).
+- **Xóa vật thể:** Tô vùng cần xóa, xem thử kết quả điền nền, rồi áp dụng vào ảnh đang chỉnh. Hỗ trợ hoàn tác và xuất ở kích thước gốc.
+- **Chỉnh gương mặt:** Một nút để tự nhận diện gương mặt, chỉnh nhẹ vùng mắt và da, rồi áp dụng kết quả. MediaPipe nhận diện trên thiết bị và OpenAI xử lý vùng ảnh quanh mặt. Hỗ trợ ảnh có một người và dùng chung lượt chỉnh ảnh với Xóa vật thể.
 - **So sánh & Xuất ảnh đa nền tảng:** Thanh kéo chia đôi **Trước / Sau**, nút **Giữ để xem gốc**, thanh **Cường độ (0–100%)**, và xuất ảnh theo kích thước **Ảnh gốc**, **TikTok/Reels (9:16)**, **Facebook/IG (4:5, 1:1, 16:9)** định dạng JPEG/PNG.
 
 ---
@@ -27,6 +29,12 @@ npm run dev
 ```
 
 Mở trình duyệt tại `http://localhost:5173`.
+
+### Thiết lập Xóa vật thể
+
+Đăng nhập Google để dùng **Xóa vật thể**. Ứng dụng dùng Worker tại `VITE_DEMO_PROXY_URL` và đọc `OPENAI_API_KEY` từ secret của Worker.
+
+Khi bấm **Xem thử**, ứng dụng gửi vùng ảnh lân cận và mặt nạ tới OpenAI qua Worker. Mỗi yêu cầu chuyển đến OpenAI dùng một lượt Xóa vật thể trong ngày. Chi phí API được tính cho dự án OpenAI của Worker. [Cấu hình Worker](cloudflare-worker/README.md#xóa-vật-thể-bằng-openai)
 
 ---
 

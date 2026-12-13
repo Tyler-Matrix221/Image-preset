@@ -11,6 +11,11 @@ import {
   Layers,
   Undo2,
 } from 'lucide-react';
+import SunlightDialog from '@/components/SunlightDialog';
+import { buildFaceRetouchMask } from '@/lib/faceRetouch';
+import type { SunlightEffect } from '@/lib/sunlight';
+import ObjectRemovalDialog from '@/components/ObjectRemovalDialog';
+import { fullSizeRemovalSource, previewRemovals, requestMaskedEdit, type RemovalPatch } from '@/lib/objectRemoval';
 import CanvasStage from '@/components/CanvasStage';
 import { BottomActionBar, IntensityBar } from '@/components/ControlsPanel';
 import AdjustPanel from '@/components/AdjustPanel';
@@ -41,7 +46,6 @@ import {
 import { PRESETS, applyPresetGuards, type Preset } from '@/rules/presets';
 import { loadCustomPresets, saveCustomPresets } from '@/rules/customPresets';
 import { downloadXmpPreset } from '@/rules/xmpExport';
-import type { CubeLutData } from '@/rules/cubeImport';
 import {
   DemoLimitReachedError,
   fetchDemoQuota,
@@ -64,10 +68,22 @@ import { startAutoVersionCheck } from '@/lib/versionCheck';
 const PREVIEW_MAX_SIDE = 2048;
 const BUILTIN_PRESET_IDS = new Set(PRESETS.map((p) => p.id));
 
+interface HistoryEntry {
+  params: EditParams;
+  patches: readonly RemovalPatch[];
+  sunlight: SunlightEffect | null;
+}
+
+interface EditHistory {
+  entries: HistoryEntry[];
+  index: number;
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const engineRef = useRef<ImageEngine | null>(null);
   const fullImageRef = useRef<HTMLImageElement | null>(null);
+  const photoRequestRef = useRef(0);
 
   const [ready, setReady] = useState(false);
   const [activeMode, setActiveMode] = useState<'color' | 'shoot'>('color');
@@ -94,51 +110,92 @@ export default function App() {
   const [intensity, setIntensity] = useState(1);
   const [showOriginal, setShowOriginal] = useState(false);
 
-  // Lịch sử Undo / Redo cho panel
-  const [history, setHistory] = useState<EditParams[]>(() => [clampParams(DEFAULT_PARAMS)]);
-  const [historyIndex, setHistoryIndex] = useState(0);
+  const [removalOpen, setRemovalOpen] = useState(false);
+  const [retouchingFace, setRetouchingFace] = useState(false);
+  const faceRequestRef = useRef<AbortController | null>(null);
+  const currentPanelRef = useRef(panel);
+
+  useEffect(() => { currentPanelRef.current = panel; }, [panel]);
+  useEffect(() => () => { faceRequestRef.current?.abort(); }, []);
+  const [sunlightOpen, setSunlightOpen] = useState(false);
+  const [history, setHistory] = useState<EditHistory>(() => ({
+    entries: [{ params: clampParams(DEFAULT_PARAMS), patches: [], sunlight: null }],
+    index: 0,
+  }));
+  const historyRef = useRef(history);
   const historyTimerRef = useRef<number | null>(null);
+  const pendingParamsRef = useRef<EditParams | null>(null);
+  const { patches, sunlight } = history.entries[history.index];
+
+  const updateHistory = useCallback((next: EditHistory) => {
+    historyRef.current = next;
+    setHistory(next);
+  }, []);
+
+  const appendHistory = useCallback((next: HistoryEntry, previous?: HistoryEntry) => {
+    const { entries, index } = historyRef.current;
+    const last = entries[index];
+    if (last.patches === next.patches && last.sunlight === next.sunlight && paramsEqual(last.params, next.params)) return;
+    const prefix = entries.slice(0, index + 1);
+    if (previous) prefix[index] = previous;
+    const updated = [...prefix, next].slice(-30);
+    updateHistory({ entries: updated, index: updated.length - 1 });
+  }, [updateHistory]);
+
+  const clearPendingHistory = useCallback(() => {
+    if (historyTimerRef.current !== null) window.clearTimeout(historyTimerRef.current);
+    historyTimerRef.current = null;
+    const pending = pendingParamsRef.current;
+    pendingParamsRef.current = null;
+    return pending;
+  }, []);
+
+  const flushPendingHistory = useCallback(() => {
+    const pending = clearPendingHistory();
+    if (!pending) return;
+    const { entries, index } = historyRef.current;
+    appendHistory({ ...entries[index], params: pending });
+  }, [appendHistory, clearPendingHistory]);
 
   const pushHistory = useCallback((nextParams: EditParams, immediate = false) => {
-    const commit = () => {
-      setHistory((prev) => {
-        const sliced = prev.slice(0, historyIndex + 1);
-        const last = sliced[sliced.length - 1];
-        if (last && paramsEqual(last, nextParams)) return prev;
-        const updated = [...sliced, nextParams].slice(-30);
-        setHistoryIndex(updated.length - 1);
-        return updated;
-      });
-    };
+    clearPendingHistory();
+    pendingParamsRef.current = nextParams;
+    if (immediate) flushPendingHistory();
+    else historyTimerRef.current = window.setTimeout(flushPendingHistory, 350);
+  }, [clearPendingHistory, flushPendingHistory]);
 
-    if (historyTimerRef.current) {
-      window.clearTimeout(historyTimerRef.current);
-      historyTimerRef.current = null;
-    }
+  const canUndo = history.index > 0;
+  const canRedo = history.index < history.entries.length - 1;
 
-    if (immediate) {
-      commit();
-    } else {
-      historyTimerRef.current = window.setTimeout(commit, 350);
-    }
-  }, [historyIndex]);
+  const moveHistory = useCallback((direction: -1 | 1) => {
+    flushPendingHistory();
+    const current = historyRef.current;
+    const index = current.index + direction;
+    if (!current.entries[index]) return;
+    const from = current.entries[current.index];
+    const to = current.entries[index];
+    updateHistory({ ...current, index });
+    if (!paramsEqual(from.params, to.params)) setPanel(to.params);
+  }, [flushPendingHistory, updateHistory]);
 
-  const canUndo = historyIndex > 0;
-  const canRedo = historyIndex < history.length - 1;
+  function commitPhotoEdit(update: (entry: HistoryEntry) => HistoryEntry) {
+    flushPendingHistory();
+    const { entries, index } = historyRef.current;
+    const previous = { ...entries[index], params: currentPanelRef.current };
+    appendHistory(update(previous), previous);
+  }
 
-  const handleUndo = useCallback(() => {
-    if (!canUndo) return;
-    const prevIdx = historyIndex - 1;
-    setHistoryIndex(prevIdx);
-    setPanel(history[prevIdx]);
-  }, [canUndo, history, historyIndex]);
+  const applyRemoval = (patch: RemovalPatch) => {
+    commitPhotoEdit((entry) => ({ ...entry, patches: [...entry.patches, patch] }));
+    setRemovalOpen(false);
+  };
 
-  const handleRedo = useCallback(() => {
-    if (!canRedo) return;
-    const nextIdx = historyIndex + 1;
-    setHistoryIndex(nextIdx);
-    setPanel(history[nextIdx]);
-  }, [canRedo, history, historyIndex]);
+  const applySunlight = (effect: SunlightEffect | null) => {
+    commitPhotoEdit((entry) => ({ ...entry, sunlight: effect }));
+    setSunlightOpen(false);
+  };
+
+  useEffect(() => { return () => { clearPendingHistory(); }; }, [clearPendingHistory]);
 
   // Tự động lưu các preset cá nhân vào localStorage
   useEffect(() => {
@@ -203,57 +260,89 @@ export default function App() {
     paramsEqual(panel, DEFAULT_PARAMS) &&
     (!splitTone?.shadow || splitTone.shadow.saturation === 0);
 
-  const render = useCallback(
-    (
-      p: EditParams,
-      inten: number,
-      tone: SplitTone | null,
-      original: boolean,
-      lut?: CubeLutData | null,
-    ) => {
-      const engine = engineRef.current;
-      if (!engine) return;
-      if (original) {
-        // Giữ xem gốc: render ảnh gốc không hiệu ứng
-        engine.render(clampParams(DEFAULT_PARAMS), 0, null, null);
-      } else if (lut) {
-        // Áp 3D LUT: Cường độ 0 -> ảnh gốc, 100 -> áp toàn bộ LUT
-        engine.render(clampParams(DEFAULT_PARAMS), inten, null, lut);
-      } else {
-        // Preset thông số thông thường
-        const effective = computeEffectiveParams(p, inten);
-        const effectiveTone = computeEffectiveSplitTone(tone, inten);
-        engine.render(effective, 1, effectiveTone, null);
-      }
-    },
-    [],
-  );
-
-  useEffect(() => {
-    if (ready) render(panel, intensity, splitTone, showOriginal, activePreset?.lut);
-  }, [ready, panel, intensity, splitTone, showOriginal, activePreset, render]);
-
-  useEffect(() => {
-    if (activeMode !== 'color' || !previewSrc) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    canvas.width = previewSrc.width;
-    canvas.height = previewSrc.height;
-    engineRef.current?.dispose();
-    try {
-      engineRef.current = new ImageEngine(canvas, previewSrc);
-      render(panel, intensity, splitTone, showOriginal, activePreset?.lut);
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : 'Không khởi tạo được bộ xử lý ảnh trên thiết bị này',
-      );
-      setReady(false);
-      setPreviewSrc(null);
+  const renderEditedPhoto = useCallback((engine: ImageEngine, effect: SunlightEffect | null) => {
+    if (activePreset?.lut) {
+      engine.render(clampParams(DEFAULT_PARAMS), intensity, null, activePreset.lut, effect);
+    } else {
+      const effective = computeEffectiveParams(panel, intensity);
+      const effectiveTone = computeEffectiveSplitTone(splitTone, intensity);
+      engine.render(effective, 1, effectiveTone, null, effect);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [previewSrc, activeMode]);
+  }, [activePreset?.lut, intensity, panel, splitTone]);
+
+  const editedPreview = useMemo(() => {
+    const image = fullImageRef.current;
+    return previewSrc && image ? previewRemovals(previewSrc, image, patches) : null;
+  }, [previewSrc, patches]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (activeMode !== 'color' || !ready || !canvas) return;
+    try {
+      engineRef.current = new ImageEngine(canvas);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Không khởi tạo được bộ xử lý ảnh trên thiết bị này');
+      setReady(false);
+      return;
+    }
+    return () => {
+      engineRef.current?.dispose();
+      engineRef.current = null;
+    };
+  }, [activeMode, ready]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const engine = engineRef.current;
+    const source = showOriginal ? previewSrc : editedPreview;
+    if (!ready || !canvas || !engine || !source) return;
+    if (canvas.width !== source.width) canvas.width = source.width;
+    if (canvas.height !== source.height) canvas.height = source.height;
+    engine.setSource(source);
+    if (showOriginal) engine.render(DEFAULT_PARAMS, 0, null);
+    else renderEditedPhoto(engine, sunlight);
+  }, [ready, activeMode, editedPreview, previewSrc, showOriginal, renderEditedPhoto, sunlight]);
+
+  async function handleFaceRetouch() {
+    const image = fullImageRef.current;
+    if (!image || !editedPreview || faceRequestRef.current) return;
+    if (!hasDemoProxy()) {
+      setError('Máy chủ chưa cấu hình tính năng Chỉnh gương mặt.');
+      return;
+    }
+    if (!authUser) {
+      setError('Đăng nhập Google để tự động chỉnh gương mặt.');
+      return;
+    }
+
+    const request = new AbortController();
+    faceRequestRef.current = request;
+    setRetouchingFace(true);
+    setError(null);
+    const timeout = window.setTimeout(() => request.abort('timeout'), 300_000);
+    try {
+      const mask = await buildFaceRetouchMask(editedPreview, request.signal);
+      const patch = await requestMaskedEdit({ image, mask, patches, size: 1024, mode: 'face', signal: request.signal });
+      request.signal.throwIfAborted();
+      const current = historyRef.current;
+      if (fullImageRef.current !== image || current.entries[current.index].patches !== patches) {
+        setError('Ảnh đã thay đổi trong lúc xử lý. Hãy thử chỉnh gương mặt lại.');
+        return;
+      }
+      commitPhotoEdit((entry) => ({ ...entry, patches: [...entry.patches, patch] }));
+    } catch (cause) {
+      if (request.signal.reason === 'timeout') setError('Chỉnh gương mặt phản hồi quá lâu. Hãy thử lại.');
+      else if (!request.signal.aborted) {
+        setError(cause instanceof Error ? cause.message : 'Không chỉnh được gương mặt.');
+      }
+    } finally {
+      window.clearTimeout(timeout);
+      if (faceRequestRef.current === request) {
+        faceRequestRef.current = null;
+        setRetouchingFace(false);
+      }
+    }
+  }
 
   // Tự động ẩn thông báo lỗi sau 4.5 giây
   useEffect(() => {
@@ -264,25 +353,36 @@ export default function App() {
   }, [error]);
 
   const handleFile = useCallback(async (file: File) => {
+    const requestId = ++photoRequestRef.current;
+    faceRequestRef.current?.abort();
+    faceRequestRef.current = null;
+    setRetouchingFace(false);
     setError(null);
+    setRemovalOpen(false);
+    setSunlightOpen(false);
     try {
       const img = await loadImage(file);
+      if (requestId !== photoRequestRef.current) return;
+      const preview = downscaleCanvas(img, PREVIEW_MAX_SIDE);
+      setRemovalOpen(false);
+      setSunlightOpen(false);
       fullImageRef.current = img;
-      setPreviewSrc(downscaleCanvas(img, PREVIEW_MAX_SIDE));
-      setPanel(clampParams(DEFAULT_PARAMS));
+      setPreviewSrc(preview);
+      const params = clampParams(DEFAULT_PARAMS);
+      clearPendingHistory();
+      updateHistory({ entries: [{ params, patches: [], sunlight: null }], index: 0 });
+      setPanel(params);
+      setShowOriginal(false);
       setSplitTone(null);
       setActivePresetId('original');
       setIntensity(1);
       setReady(true);
     } catch (e) {
+      if (requestId !== photoRequestRef.current) return;
       setError(e instanceof Error ? e.message : 'Không thể mở ảnh này');
       setReady(false);
     }
-  }, []);
-
-  useEffect(() => {
-    return () => engineRef.current?.dispose();
-  }, []);
+  }, [clearPendingHistory, updateHistory]);
 
   const handlePresetSelect = useCallback(
     (presetParams: EditParams, presetSplitTone: SplitTone | null, presetId: string | null) => {
@@ -440,13 +540,11 @@ export default function App() {
   const handleParamChange = useCallback(
     (key: keyof EditParams, value: number) => {
       if (key === 'hsl') return;
-      setPanel((prev) => {
-        const next = clampParams({ ...prev, [key]: value });
-        pushHistory(next, false);
-        return next;
-      });
+      const next = clampParams({ ...panel, [key]: value });
+      setPanel(next);
+      pushHistory(next);
     },
-    [pushHistory],
+    [panel, pushHistory],
   );
 
   const handleHslChange = useCallback(
@@ -455,15 +553,13 @@ export default function App() {
       field: 'hue' | 'saturation' | 'luminance',
       value: number,
     ) => {
-      setPanel((prev) => {
-        const next = clampParams(prev);
-        next.hsl[channel][field] = value;
-        const clamped = clampParams(next);
-        pushHistory(clamped, false);
-        return clamped;
-      });
+      const next = clampParams(panel);
+      next.hsl[channel][field] = value;
+      const clamped = clampParams(next);
+      setPanel(clamped);
+      pushHistory(clamped);
     },
-    [pushHistory],
+    [panel, pushHistory],
   );
 
   const handleResetAll = useCallback(() => {
@@ -505,13 +601,14 @@ export default function App() {
       if (!img || exporting) return;
       setExporting(true);
       try {
+        const source = fullSizeRemovalSource(img, patches);
         const lut = activePreset?.lut;
         if (lut) {
-          await exportImage(img, clampParams(DEFAULT_PARAMS), intensity, null, lut, options);
+          await exportImage(source, clampParams(DEFAULT_PARAMS), intensity, null, lut, options, sunlight);
         } else {
           const effective = computeEffectiveParams(panel, intensity);
           const effectiveTone = computeEffectiveSplitTone(splitTone, intensity);
-          await exportImage(img, effective, 1, effectiveTone, null, options);
+          await exportImage(source, effective, 1, effectiveTone, null, options, sunlight);
         }
         setExportModalOpen(false);
       } catch (e) {
@@ -520,7 +617,7 @@ export default function App() {
         setExporting(false);
       }
     },
-    [panel, intensity, splitTone, exporting, activePreset],
+    [panel, intensity, splitTone, exporting, activePreset, patches, sunlight],
   );
 
   return (
@@ -542,7 +639,7 @@ export default function App() {
               <>
                 <button
                   type="button"
-                  onClick={handleUndo}
+                  onClick={() => moveHistory(-1)}
                   disabled={!canUndo}
                   className="flex h-8 w-8 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-600 shadow-2xs hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                   title="Hoàn tác"
@@ -552,7 +649,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={handleRedo}
+                  onClick={() => moveHistory(1)}
                   disabled={!canRedo}
                   className="flex h-8 w-8 items-center justify-center rounded-xl border border-zinc-200 bg-white text-zinc-600 shadow-2xs hover:bg-zinc-50 hover:text-zinc-900 disabled:opacity-30 disabled:pointer-events-none transition-colors"
                   title="Làm lại"
@@ -691,6 +788,13 @@ export default function App() {
             originalUrl={originalPreviewUrl}
             onHoldOriginal={setShowOriginal}
             onChangePhoto={() => changePhotoInputRef.current?.click()}
+            onSunlight={() => setSunlightOpen(true)}
+            onFaceRetouch={handleFaceRetouch}
+            retouchingFace={retouchingFace}
+            onRemoveObjects={() => {
+              if (hasDemoProxy()) setRemovalOpen(true);
+              else setError('Máy chủ chưa cấu hình tính năng Xóa vật thể.');
+            }}
           />
           <div className="relative z-10 flex shrink-0 flex-col border-t border-zinc-200/80 bg-white/95 shadow-[0_-4px_24px_rgba(0,0,0,0.05)]">
             {/* Thanh Cường độ % luôn ghim cố định ngay dưới ảnh */}
@@ -804,6 +908,28 @@ export default function App() {
             />
           </div>
         </>
+      )}
+
+      {sunlightOpen && activeMode === 'color' && editedPreview && (
+        <SunlightDialog
+          source={editedPreview}
+          effect={sunlight}
+          renderPreview={renderEditedPhoto}
+          onApply={applySunlight}
+          onClose={() => setSunlightOpen(false)}
+        />
+      )}
+
+      {removalOpen && activeMode === 'color' && previewSrc && fullImageRef.current && (
+        <ObjectRemovalDialog
+          image={fullImageRef.current}
+          originalPreview={previewSrc}
+          patches={patches}
+          onApply={applyRemoval}
+          onClose={() => setRemovalOpen(false)}
+          signedIn={Boolean(authUser)}
+          onSignIn={signInWithGoogle}
+        />
       )}
 
       {/* Modal Xuất ảnh */}

@@ -12,3 +12,11 @@ FIREBASE_PROJECT_ID = "studio-image-e9a1b"
 [[kv_namespaces]]
 binding = "RATE_LIMIT_KV"
 id = "03968c9ffa864c2a92fe956c85f95edc"
+
+[[durable_objects.bindings]]
+name = "OBJECT_REMOVAL_QUOTA"
+class_name = "ObjectRemovalQuota"
+
+[[migrations]]
+tag = "object-removal-v1"
+new_sqlite_classes = ["ObjectRemovalQuota"]

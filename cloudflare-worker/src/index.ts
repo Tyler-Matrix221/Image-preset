@@ -1,3 +1,6 @@
+import { DurableObject } from 'cloudflare:workers';
+import { handleMaskedImageEdit } from './objectRemoval';
+
 export interface Env {
   GEMINI_API_KEY: string;
   OPENAI_API_KEY?: string;
@@ -7,6 +10,7 @@ export interface Env {
   FIREBASE_PROJECT_ID?: string;
   ALLOWED_ORIGINS?: string;
   RATE_LIMIT_KV?: KVNamespace;
+  OBJECT_REMOVAL_QUOTA: DurableObjectNamespace;
 }
 
 interface VerifiedFirebaseUser {
@@ -140,6 +144,21 @@ function getVnDateKey(): string {
   return now.toISOString().slice(0, 10);
 }
 
+export class ObjectRemovalQuota extends DurableObject<Env> {
+  async fetch(request: Request): Promise<Response> {
+    const { limit } = await request.json<{ limit: number }>();
+    const day = getVnDateKey();
+    const allowed = await this.ctx.storage.transaction(async (transaction) => {
+      const counter = await transaction.get<{ day: string; used: number }>('daily');
+      const used = counter?.day === day ? counter.used : 0;
+      if (used >= limit) return false;
+      await transaction.put('daily', { day, used: used + 1 });
+      return true;
+    });
+    return new Response(null, { status: allowed ? 204 : 429 });
+  }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const cors = getCorsHeaders(request, env);
@@ -153,6 +172,26 @@ export default {
       request.headers.get('Authorization'),
       env.FIREBASE_PROJECT_ID,
     );
+
+    const faceRetouch = url.pathname === '/face-retouch';
+    if ((url.pathname === '/object-removal' || faceRetouch) && request.method === 'POST') {
+      const headers = { ...cors, 'Cache-Control': 'no-store' };
+      const tool = faceRetouch ? 'Chỉnh gương mặt' : 'Xóa vật thể';
+      if (!verifiedUser) {
+        return Response.json({ error: `Đăng nhập Google để sử dụng ${tool}.` }, { status: 401, headers });
+      }
+      if (!env.OPENAI_API_KEY || !env.OBJECT_REMOVAL_QUOTA) {
+        return Response.json({ error: `Máy chủ chưa cấu hình tính năng ${tool}.` }, { status: 503, headers });
+      }
+      const configuredLimit = Number(env.AUTH_DAILY_LIMIT || 15);
+      const limit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? configuredLimit : 15;
+      const quota = env.OBJECT_REMOVAL_QUOTA.get(env.OBJECT_REMOVAL_QUOTA.idFromName(verifiedUser.uid));
+      return handleMaskedImageEdit(request, env.OPENAI_API_KEY, () => quota.fetch('https://quota.internal/reserve', {
+        method: 'POST',
+        body: JSON.stringify({ limit }),
+      }), cors, faceRetouch);
+    }
+
     const guestLimit = Math.max(1, Number(env.DAILY_LIMIT || 5));
     const authLimit = Math.max(1, Number(env.AUTH_DAILY_LIMIT || 15));
     const limit = verifiedUser ? authLimit : guestLimit;
