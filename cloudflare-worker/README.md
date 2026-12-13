@@ -25,3 +25,11 @@ npx wrangler deploy
 ```
 
 Sau khi deploy xong, copy URL dạng `https://studio-mau-gemini-proxy.<subdomain>.workers.dev` gắn vào GitHub Repository Variable `VITE_DEMO_PROXY_URL` (Settings → Secrets and variables → Actions → Variables). Từ đó về sau, mỗi lần push code lên `main`, GitHub Pages tự động build & dùng proxy này mà không cần cấu hình lại.
+
+## Xóa vật thể bằng OpenAI
+
+Route `POST /object-removal` dùng `OPENAI_API_KEY` phía Worker và token đăng nhập Google của ứng dụng để gửi ảnh và mặt nạ tới OpenAI Images Edits. Nếu Worker đã có secret này cho Vision fallback thì có thể dùng lại. Nếu chưa có, chạy `npx wrangler secret put OPENAI_API_KEY` từ thư mục `cloudflare-worker`.
+
+Route `POST /face-retouch` dùng cùng key và cơ chế xác thực. Hai công cụ dùng chung hạn mức chỉnh ảnh theo `AUTH_DAILY_LIMIT` cho mỗi tài khoản. Hạn mức đặt lại lúc 0 giờ Việt Nam. Lượt được ghi nhận trước khi gọi OpenAI, kể cả khi người dùng hủy hoặc API trả lỗi.
+
+Chạy `npm run deploy` trong thư mục này để đưa route và Durable Object đếm lượt lên Worker.

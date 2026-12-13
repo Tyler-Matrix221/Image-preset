@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Columns2, MoveHorizontal, RefreshCw } from 'lucide-react';
+import { Columns2, Eraser, LoaderCircle, MoveHorizontal, RefreshCw, ScanFace, Sun } from 'lucide-react';
 
 interface CanvasStageProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -7,6 +7,10 @@ interface CanvasStageProps {
   originalUrl?: string | null;
   onHoldOriginal?: (pressed: boolean) => void;
   onChangePhoto?: () => void;
+  onRemoveObjects?: () => void;
+  onSunlight?: () => void;
+  onFaceRetouch?: () => void;
+  retouchingFace?: boolean;
 }
 
 export default function CanvasStage({
@@ -15,6 +19,10 @@ export default function CanvasStage({
   originalUrl,
   onHoldOriginal,
   onChangePhoto,
+  onRemoveObjects,
+  onSunlight,
+  onFaceRetouch,
+  retouchingFace,
 }: CanvasStageProps) {
   const [compareMode, setCompareMode] = useState(false);
   const [splitPos, setSplitPos] = useState(50);
@@ -103,7 +111,40 @@ export default function CanvasStage({
       </div>
 
       {originalUrl && !showOriginal && (
-        <div className="absolute right-4 top-3 z-10 flex items-center gap-1.5">
+        <div className="pointer-events-none absolute left-4 right-4 top-3 z-10 flex flex-wrap items-center justify-end gap-1.5 [&>button]:pointer-events-auto">
+          {onFaceRetouch && (
+            <button
+              type="button"
+              onClick={onFaceRetouch}
+              disabled={retouchingFace}
+              title="Tự động chỉnh mắt và da bằng OpenAI. Gửi vùng gương mặt và dùng một lượt chỉnh ảnh."
+              aria-label={retouchingFace ? 'Đang xử lý gương mặt' : 'Tự động chỉnh gương mặt'}
+              className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-xs backdrop-blur-xs transition-colors hover:bg-white disabled:opacity-60"
+            >
+              {retouchingFace ? <LoaderCircle size={12} className="animate-spin" /> : <ScanFace size={12} />}
+              <span>{retouchingFace ? 'Đang xử lý' : 'Chỉnh gương mặt'}</span>
+            </button>
+          )}
+          {onSunlight && (
+            <button
+              type="button"
+              onClick={onSunlight}
+              className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-xs backdrop-blur-xs transition-colors hover:bg-white"
+            >
+              <Sun size={12} />
+              <span>Tia nắng</span>
+            </button>
+          )}
+          {onRemoveObjects && (
+            <button
+              type="button"
+              onClick={onRemoveObjects}
+              className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-xs backdrop-blur-xs transition-colors hover:bg-white"
+            >
+              <Eraser size={12} />
+              <span>Xóa vật thể</span>
+            </button>
+          )}
           {onChangePhoto && (
             <button
               type="button"

@@ -1,6 +1,7 @@
 import type { EditParams, SplitTone } from '@/rules/params';
 import { HSL_CHANNELS, clampParams } from '@/rules/params';
 import type { CubeLutData } from '@/rules/cubeImport';
+import type { SunlightEffect } from '@/lib/sunlight';
 
 const VERTEX_SHADER = `
 attribute vec2 aPosition;
@@ -46,6 +47,12 @@ uniform float uShadowAmt;   // 0..1
 uniform sampler2D uLut;
 uniform float uLutSize;     // ví dụ 17, 32, 33, 64
 uniform float uLutEnabled;  // 1.0 nếu đang áp LUT, 0.0 nếu dùng thông số
+
+uniform sampler2D uSunMask;
+uniform vec2 uSunOrigin;
+uniform vec2 uSunDirection;
+uniform vec2 uSunScale;
+uniform vec4 uSunOptions; // strength, warmth, softness, has mask
 
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 const mat3 BAYER = mat3(
@@ -103,13 +110,40 @@ vec3 sampleLutTrilinear(sampler2D lut, vec3 color, float size) {
   return mix(col0, col1, f);
 }
 
+vec3 addSunlight(vec3 color) {
+  if (uSunOptions.x <= 0.0) return color;
+
+  // Work in screen coordinates with equal pixel scale on both axes.
+  vec2 point = (vec2(vUv.x, 1.0 - vUv.y) - uSunOrigin) * uSunScale;
+  float along = dot(point, uSunDirection);
+  float lateral = dot(point, vec2(-uSunDirection.y, uSunDirection.x));
+  float softness = uSunOptions.z;
+  float angle = lateral / (max(along, 0.0) + 0.08);
+  float rayWidth = mix(0.07, 0.19, softness);
+
+  // A few unequal shafts share a diffuse cone and a soft glow at the source.
+  float ray1 = (angle + 0.28) / (rayWidth * 0.78);
+  float ray2 = (angle - 0.015) / rayWidth;
+  float ray3 = (angle - 0.30) / (rayWidth * 1.22);
+  float rays = exp(-ray1 * ray1) * 0.50 + exp(-ray2 * ray2) * 0.82 + exp(-ray3 * ray3) * 0.42;
+  float haze = exp(-angle * angle * mix(8.0, 4.5, softness)) * 0.25;
+  float reach = exp(-max(along, 0.0) * 2.25) * smoothstep(-0.015, 0.11, along);
+  float glowRadius = mix(0.075, 0.17, softness);
+  float glow = exp(-dot(point, point) / (glowRadius * glowRadius));
+  float amount = uSunOptions.x * (0.63 * glow + 0.76 * (rays + haze) * reach);
+  if (uSunOptions.w > 0.5) amount *= 1.0 - texture2D(uSunMask, vUv).a;
+
+  vec3 light = mix(vec3(1.0, 0.97, 0.90), vec3(1.0, 0.68, 0.31), uSunOptions.y);
+  return color + (1.0 - color) * light * (1.0 - exp(-2.0 * amount));
+}
+
 void main() {
   vec3 original = texture2D(uImage, vUv).rgb;
 
   // Nếu preset là 3D LUT (.cube)
   if (uLutEnabled > 0.5) {
     vec3 lutColor = sampleLutTrilinear(uLut, original, uLutSize);
-    gl_FragColor = vec4(mix(original, lutColor, uIntensity), 1.0);
+    gl_FragColor = vec4(addSunlight(mix(original, lutColor, uIntensity)), 1.0);
     return;
   }
 
@@ -186,7 +220,7 @@ void main() {
   float shadowMask = 1.0 - smoothstep(0.0, 0.65, lumaOf(c));
   c = clamp(c + uShadowTint * shadowMask * uShadowAmt, 0.0, 1.0);
 
-  gl_FragColor = vec4(mix(original, c, uIntensity), 1.0);
+  gl_FragColor = vec4(addSunlight(mix(original, c, uIntensity)), 1.0);
 }
 `;
 
@@ -210,6 +244,7 @@ const UNIFORM_NAMES = [
   'uHslLumB', 'uHslHueC', 'uHslSatC', 'uHslLumC', 'uIntensity',
   'uShadowTint', 'uShadowAmt',
   'uLut', 'uLutSize', 'uLutEnabled',
+  'uSunMask', 'uSunOrigin', 'uSunDirection', 'uSunScale', 'uSunOptions',
 ];
 
 function hsvToRgb(h: number, s: number, v: number): [number, number, number] {
@@ -232,10 +267,14 @@ export class ImageEngine {
   private program: WebGLProgram;
   private texture: WebGLTexture;
   private lutTexture: WebGLTexture;
+  private sunMaskTexture: WebGLTexture;
+  private sunOcclusion: SunlightEffect['occlusion'] = null;
+  private buffer: WebGLBuffer | null;
+  private source?: TexImageSource;
   private currentLut: CubeLutData | null = null;
   private uniforms: Record<string, WebGLUniformLocation | null> = {};
 
-  constructor(canvas: HTMLCanvasElement, source: TexImageSource) {
+  constructor(canvas: HTMLCanvasElement, source?: TexImageSource) {
     const gl = canvas.getContext('webgl', {
       preserveDrawingBuffer: true,
       premultipliedAlpha: false,
@@ -250,6 +289,8 @@ export class ImageEngine {
     gl.attachShader(program, vs);
     gl.attachShader(program, fs);
     gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       throw new Error('Không khởi động được bộ xử lý ảnh');
     }
@@ -276,7 +317,11 @@ export class ImageEngine {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    if (source) {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    } else {
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
 
     // Texture 1: 3D LUT Atlas
     const lutTexture = gl.createTexture();
@@ -289,11 +334,22 @@ export class ImageEngine {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
 
+    const sunMask = gl.createTexture();
+    if (!sunMask) throw new Error('Không tạo được mặt nạ tia nắng');
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, sunMask);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+
     for (const name of UNIFORM_NAMES) {
       this.uniforms[name] = gl.getUniformLocation(program, name);
     }
     gl.uniform1i(this.uniforms.uImage!, 0);
     gl.uniform1i(this.uniforms.uLut!, 1);
+    gl.uniform1i(this.uniforms.uSunMask!, 2);
     gl.uniform1f(this.uniforms.uLutEnabled!, 0.0);
     gl.uniform1f(this.uniforms.uLutSize!, 0.0);
 
@@ -301,6 +357,45 @@ export class ImageEngine {
     this.program = program;
     this.texture = texture;
     this.lutTexture = lutTexture;
+    this.sunMaskTexture = sunMask;
+    this.buffer = buffer;
+    this.source = source;
+  }
+
+  setSource(source: TexImageSource) {
+    if (source === this.source) return;
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    this.source = source;
+  }
+
+  private setSunlight(effect: SunlightEffect | null | undefined, width: number, height: number) {
+    const gl = this.gl;
+    const occlusion = effect?.occlusion ?? null;
+    gl.uniform4f(this.uniforms.uSunOptions!, (effect?.strength ?? 0) / 100,
+      (effect?.warmth ?? 0) / 100, (effect?.softness ?? 0) / 100, occlusion ? 1 : 0);
+
+    if (occlusion !== this.sunOcclusion) {
+      gl.activeTexture(gl.TEXTURE2);
+      gl.bindTexture(gl.TEXTURE_2D, this.sunMaskTexture);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1);
+      if (occlusion) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, occlusion.canvas);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      }
+      this.sunOcclusion = occlusion;
+    }
+
+    if (!effect?.strength) return;
+    const radians = effect.angle * Math.PI / 180;
+    const side = Math.max(width, height);
+    gl.uniform2f(this.uniforms.uSunOrigin!, effect.x, effect.y);
+    gl.uniform2f(this.uniforms.uSunDirection!, Math.cos(radians), Math.sin(radians));
+    gl.uniform2f(this.uniforms.uSunScale!, width / side, height / side);
   }
 
   render(
@@ -308,6 +403,7 @@ export class ImageEngine {
     intensity: number,
     splitTone: SplitTone | null,
     lut?: CubeLutData | null,
+    sunlight?: SunlightEffect | null,
   ) {
     const gl = this.gl;
     const canvas = gl.canvas as HTMLCanvasElement;
@@ -317,6 +413,7 @@ export class ImageEngine {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.texture);
     gl.uniform1i(this.uniforms.uImage!, 0);
+    this.setSunlight(sunlight, canvas.width, canvas.height);
 
     const safeIntensity = Math.min(1, Math.max(0, intensity));
     gl.uniform1f(this.uniforms.uIntensity!, safeIntensity);
@@ -424,6 +521,8 @@ export class ImageEngine {
     const gl = this.gl;
     gl.deleteTexture(this.texture);
     gl.deleteTexture(this.lutTexture);
+    gl.deleteTexture(this.sunMaskTexture);
+    gl.deleteBuffer(this.buffer);
     gl.deleteProgram(this.program);
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
@@ -484,19 +583,20 @@ const EXPORT_DIMENSIONS: Record<Exclude<ExportPresetSize, 'original'>, { width: 
 };
 
 export async function exportImage(
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   params: EditParams,
   intensity: number,
   splitTone: SplitTone | null,
   lut?: CubeLutData | null,
   options: ExportOptions = { size: 'original', fitMode: 'cover', format: 'jpeg' },
+  sunlight?: SunlightEffect | null,
 ): Promise<void> {
   const sourceCanvas = document.createElement('canvas');
-  sourceCanvas.width = img.naturalWidth;
-  sourceCanvas.height = img.naturalHeight;
+  sourceCanvas.width = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+  sourceCanvas.height = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
   const engine = new ImageEngine(sourceCanvas, img);
   try {
-    engine.render(params, intensity, splitTone, lut);
+    engine.render(params, intensity, splitTone, lut, sunlight);
 
     let finalCanvas: HTMLCanvasElement = sourceCanvas;
     let fileTag = 'goc';
