@@ -206,197 +206,115 @@ const CANDIDATE_MODELS = [
   'gemini-3.8-flash',
 ];
 
-/**
- * Gọi Gemini REST API với cơ chế tự động chuyển model dự phòng khi model gặp sự cố.
- */
-async function callGeminiFlash(payload: any, apiKey: string): Promise<string> {
-  const PER_MODEL_TIMEOUT_MS = 10000;
+interface AnalysisResponse {
+  code?: string;
+  error?: string | { message?: string };
+}
+
+async function sendAnalysis(endpoint: string, body: unknown, headers: Record<string, string>, timeout: number) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(endpoint, {
+      method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal,
+    });
+    const result: AnalysisResponse | null = await response.json().catch((error) => {
+      if (controller.signal.aborted) throw error;
+      return null;
+    });
+    return { response, result };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function analysisError(result: AnalysisResponse | null) {
+  return typeof result?.error === 'string' ? result.error : result?.error?.message ?? '';
+}
+
+function checkAnalysisQuota(response: Response, result: AnalysisResponse | null) {
+  const limit = Number(response.headers.get('X-RateLimit-Limit'));
+  const remaining = Number(response.headers.get('X-RateLimit-Remaining'));
+  if (Number.isFinite(limit) && Number.isFinite(remaining) && limit > 0) {
+    cachedDemoQuota = { limit, remaining };
+  }
+  if (response.status === 429 && result?.code === 'DAILY_LIMIT_REACHED') {
+    cachedDemoQuota = { limit: cachedDemoQuota?.limit ?? 5, remaining: 0 };
+    throw new DemoLimitReachedError(analysisError(result) || 'Bạn đã dùng hết lượt AI hôm nay.');
+  }
+}
+
+function isGeminiUnavailable(status: number, detail: string) {
+  return status === 408 || status === 429 || status >= 500
+    || (status === 400 && detail.toLowerCase().includes('location is not supported'));
+}
+
+async function callOpenAiFallback(payload: unknown) {
+  const headers = await buildProxyHeaders({ 'Content-Type': 'application/json' });
+  let reply: Awaited<ReturnType<typeof sendAnalysis>>;
+  try {
+    reply = await sendAnalysis(`${DEMO_PROXY_URL}/vision-fallback`, { payload }, headers, 40_000);
+  } catch {
+    throw new Error('Không kết nối được OpenAI dự phòng. Vui lòng thử lại sau.');
+  }
+  checkAnalysisQuota(reply.response, reply.result);
+  const output = reply.response.ok ? extractOutputText(reply.result) : null;
+  if (output) return output;
+  throw new Error(analysisError(reply.result) || 'OpenAI dự phòng chưa trả kết quả. Vui lòng thử lại sau.');
+}
+
+async function callGeminiFlash(payload: unknown, apiKey: string): Promise<string> {
   const useProxy = !apiKey && Boolean(DEMO_PROXY_URL);
   if (!apiKey && !useProxy) {
     throw new Error('Vui lòng nhập Google Gemini API key trong Cài đặt trước khi dùng tính năng AI.');
   }
-
-  let response: Response | null = null;
-  let lastErrorDetail = '';
+  const headers = useProxy
+    ? await buildProxyHeaders({ 'Content-Type': 'application/json' })
+    : { 'Content-Type': 'application/json' };
+  let lastError = '';
   let lastStatus = 0;
-  let overloadFailures = 0;
 
   for (const model of CANDIDATE_MODELS) {
-    if (overloadFailures >= 2 && DEMO_PROXY_URL) {
-      break;
-    }
-
     const endpoint = useProxy
       ? DEMO_PROXY_URL
-      : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-          apiKey,
-        )}`;
-
-    const controller = new AbortController();
-    const timeoutTimer = setTimeout(() => controller.abort(), PER_MODEL_TIMEOUT_MS);
-
+      : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const body = useProxy ? { model, payload, fallback: 'openai' } : payload;
+    let reply: Awaited<ReturnType<typeof sendAnalysis>>;
     try {
-      const headers = useProxy
-        ? await buildProxyHeaders({ 'Content-Type': 'application/json' })
-        : { 'Content-Type': 'application/json' };
-      response = await fetch(endpoint, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(useProxy ? { model, payload } : payload),
-        signal: controller.signal,
-      });
-    } catch (netErr: any) {
-      clearTimeout(timeoutTimer);
-      if (netErr?.name === 'AbortError') {
-        console.warn(`[Gemini API] Model ${model} quá 10s. Tự động chuyển model kế tiếp...`);
-        lastErrorDetail = 'Quá thời gian phản hồi.';
-        overloadFailures += 1;
-        continue;
-      }
-      lastErrorDetail = 'Không thể kết nối tới Google Gemini API (Lỗi mạng).';
-      overloadFailures += 1;
+      reply = await sendAnalysis(endpoint, body, headers, useProxy ? 55_000 : 10_000);
+    } catch {
+      if (!useProxy && DEMO_PROXY_URL) return callOpenAiFallback(payload);
+      if (useProxy) throw new Error('Không kết nối được dịch vụ AI. Vui lòng thử lại sau.');
+      lastError = 'Gemini không phản hồi kịp hoặc gặp lỗi kết nối.';
+      lastStatus = 0;
       continue;
-    } finally {
-      clearTimeout(timeoutTimer);
     }
 
-    if (useProxy) {
-      const limitHeader = Number(response.headers.get('X-RateLimit-Limit'));
-      const remHeader = Number(response.headers.get('X-RateLimit-Remaining'));
-      if (Number.isFinite(limitHeader) && Number.isFinite(remHeader) && limitHeader > 0) {
-        cachedDemoQuota = { limit: limitHeader, remaining: remHeader };
-      }
-    }
-
+    const { response, result } = reply;
+    if (useProxy) checkAnalysisQuota(response, result);
     if (response.ok) {
-      break;
+      const output = extractOutputText(result);
+      if (output) return output;
+      throw new Error('Dịch vụ AI không trả về kết quả phân tích cho bức ảnh này.');
     }
 
     lastStatus = response.status;
-    let errCode = '';
-    try {
-      const errJson = await response.json();
-      errCode = errJson?.code || '';
-      lastErrorDetail =
-        errJson?.error?.message ||
-        (typeof errJson?.error === 'string' ? errJson.error : '') ||
-        errJson?.[0]?.error?.message ||
-        response.statusText;
-    } catch {
-      lastErrorDetail = response.statusText;
+    lastError = analysisError(result) || response.statusText;
+    if (result?.code === 'OPENAI_FALLBACK_FAILED' || lastStatus === 422) {
+      throw new Error(lastError || 'Dịch vụ AI chưa trả kết quả. Vui lòng thử lại sau.');
     }
-
-    if (useProxy && response.status === 429 && errCode === 'DAILY_LIMIT_REACHED') {
-      cachedDemoQuota = {
-        limit: cachedDemoQuota?.limit || 5,
-        remaining: 0,
-      };
-      throw new DemoLimitReachedError(
-        lastErrorDetail ||
-          'Bạn đã dùng hết lượt AI miễn phí hôm nay. Hãy nhập Gemini API Key cá nhân để tiếp tục hoặc quay lại vào ngày mai.',
-      );
+    if (isGeminiUnavailable(lastStatus, lastError) && DEMO_PROXY_URL) {
+      // Supports both a personal Gemini key and a Worker predating server-side fallback.
+      return callOpenAiFallback(payload);
     }
-
-    if (
-      response.status === 400 &&
-      lastErrorDetail.toLowerCase().includes('location is not supported')
-    ) {
-      if (DEMO_PROXY_URL) {
-        console.warn('[Gemini API] Proxy dính vùng chưa hỗ trợ, chuyển sang Vision fallback...');
-        overloadFailures += 2;
-        continue;
-      }
-      throw new Error(
-        'Vùng mạng hiện tại (hoặc máy chủ Proxy/VPN) chưa được Google Gemini hỗ trợ. Hãy tắt VPN hoặc nhập trực tiếp API Key cá nhân trong Cài đặt.',
-      );
-    }
-
-    // Nếu key sai hoặc không có quyền (400, 401, 403), dừng ngay
-    if (response.status === 400 || response.status === 401 || response.status === 403) {
-      throw new Error(
-        `API key không hợp lệ hoặc không có quyền truy cập Gemini.${lastErrorDetail ? ` (${lastErrorDetail})` : ''}`,
-      );
-    }
-
-    if (
-      response.status === 429 ||
-      response.status === 503 ||
-      lastErrorDetail.toLowerCase().includes('demand') ||
-      lastErrorDetail.toLowerCase().includes('overloaded')
-    ) {
-      overloadFailures += 1;
-    }
-
-    console.warn(`[Gemini API] Model ${model} phản hồi ${response.status}: ${lastErrorDetail}. Đang thử model tiếp theo...`);
-  }
-
-  // Nếu Google Gemini bị 503/quá tải >= 2 lần, tự động chuyển sang Vision fallback trên api.xah.io qua Worker
-  if ((!response || !response.ok) && overloadFailures >= 2 && DEMO_PROXY_URL) {
-    console.warn('[Gemini API] Google quá tải >= 2 lần, đang chuyển sang Vision fallback (api.xah.io)...');
-    const fbController = new AbortController();
-    const fbTimer = setTimeout(() => fbController.abort(), 45000);
-    try {
-      const fbHeaders = await buildProxyHeaders({ 'Content-Type': 'application/json' });
-      const fbRes = await fetch(`${DEMO_PROXY_URL}/vision-fallback`, {
-        method: 'POST',
-        headers: fbHeaders,
-        body: JSON.stringify({ payload }),
-        signal: fbController.signal,
-      });
-      clearTimeout(fbTimer);
-
-      const limitHeader = Number(fbRes.headers.get('X-RateLimit-Limit'));
-      const remHeader = Number(fbRes.headers.get('X-RateLimit-Remaining'));
-      if (Number.isFinite(limitHeader) && Number.isFinite(remHeader) && limitHeader > 0) {
-        cachedDemoQuota = { limit: limitHeader, remaining: remHeader };
-      }
-
-      if (fbRes.status === 429) {
-        const errJson = await fbRes.json().catch(() => ({}));
-        if (errJson?.code === 'DAILY_LIMIT_REACHED') {
-          cachedDemoQuota = { limit: cachedDemoQuota?.limit || 5, remaining: 0 };
-          throw new DemoLimitReachedError(
-            errJson.error ||
-              'Bạn đã dùng hết lượt AI miễn phí hôm nay. Hãy nhập Gemini API Key cá nhân hoặc quay lại vào ngày mai.',
-          );
-        }
-      }
-
-      if (fbRes.ok) {
-        response = fbRes;
-      }
-    } catch (fbErr) {
-      clearTimeout(fbTimer);
-      if (fbErr instanceof DemoLimitReachedError) throw fbErr;
+    if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
+      throw new Error(`Gemini từ chối yêu cầu.${lastError ? ` (${lastError})` : ''}`);
     }
   }
 
-  if (!response || !response.ok) {
-    if (lastStatus === 429) {
-      throw new Error(
-        'Đã vượt quá hạn mức gọi Google Gemini API (Rate limit / Quota exceeded). Vui lòng thử lại sau ít phút.',
-      );
-    }
-    if (
-      lastStatus === 503 ||
-      lastErrorDetail.toLowerCase().includes('demand') ||
-      lastErrorDetail.toLowerCase().includes('overloaded')
-    ) {
-      throw new Error(
-        'Máy chủ Google Gemini hiện đang có lưu lượng truy cập cao đột biến. Vui lòng bấm thử lại sau vài giây.',
-      );
-    }
-    throw new Error(`Google Gemini API phản hồi lỗi: ${lastErrorDetail || `Mã HTTP ${lastStatus}`}`);
-  }
-
-  const result = await response.json();
-  const rawText = extractOutputText(result);
-
-  if (!rawText) {
-    throw new Error('Gemini không trả về kết quả gợi ý nào cho bức ảnh này.');
-  }
-
-  return rawText;
+  if (lastStatus === 404 && DEMO_PROXY_URL) return callOpenAiFallback(payload);
+  if (lastStatus === 429) throw new Error('Gemini đã chạm hạn mức. Vui lòng thử lại sau.');
+  throw new Error(`Gemini không xử lý được yêu cầu.${lastError ? ` (${lastError})` : ''}`);
 }
 
 /**
@@ -851,8 +769,8 @@ export async function analyzeShootingScene({
 
   const deviceNote =
     deviceType === 'phone'
-      ? 'Photographer device is a SMARTPHONE (iPhone/Android): give practical phone zoom ("0.5x", "1x", "2x", "3x", or "5x"), shooting mode ("Chân dung" or "Ảnh thường"), touch EV ("-0.3 EV", "0.0 EV", "+0.3 EV"), and foreground/background framing tricks (avoiding messy backgrounds, using 3x/5x compression or blurred foreground).'
-      : 'Photographer device is a DEDICATED CAMERA (Mirrorless/DSLR): give exact Aperture, Shutter Speed, ISO, WB, EV and recommended focal length (e.g. 35mm, 50mm, 85mm) in angleAdvice.';
+      ? 'Photographer device is a SMARTPHONE (iPhone/Android): give practical phone zoom ("0.5x", "1x", "2x", "3x", or "5x"), shooting mode ("Chân dung" or "Ảnh thường"), touch EV ("-0.3 EV", "0.0 EV", "+0.3 EV"), and foreground/background framing tricks.'
+      : 'Photographer device is a DEDICATED CAMERA (Mirrorless/DSLR): STRICTLY FORBIDDEN to mention smartphone zoom labels like "1x", "2x", "3x", or "5x" in angleAdvice or dontDo! Instead, advise in camera focal lengths (mm, e.g. 35mm, 50mm, 85mm — respecting the EXIF focalLength if present), aperture, shutter speed, ISO, and physical photographer movement (step left/right/back).';
 
   const modelNote =
     modelGender === 'male'
@@ -886,17 +804,25 @@ ${userNoteLine}
 
 ${
   samStyleRef
-    ? `PRACTICAL COMPOSITION PLAYBOOK (inspired by real mobile/portrait photography lessons — apply these principles when relevant to Image 1: prefer 3x/5x tele compression over cluttered wide 1x shots, use blurred foreground, clean sky/wall backgrounds, rule-of-thirds placement, leading lines, frame-in-frame):\n${samStyleRef}\n`
+    ? `COMPOSITION STYLE REFERENCE (ONLY borrow framing ideas like rule-of-thirds, blurred foreground, clean horizon, or leading lines. NEVER copy unseen objects/props like "bậc đá", "ghế đá", "bó hoa" from this list unless clearly visible in Image 1):\n${samStyleRef}\n`
     : ''
 }
 Analyze Image 1 carefully and return practical, easy-to-follow guidance in VIETNAMESE:
-0. DEPTH & ORIENTATION CHECK (internal reasoning before writing poses):
+0. STRICT ANTI-HALLUCINATION & DEPTH CHECK (internal reasoning before writing):
+   - ONLY reference objects, surfaces, or furniture that are CLEARLY VISIBLE in Image 1. NEVER invent unseen props or seats (e.g. NEVER say "ngồi trên bậc đá", "tựa lan can", "ngồi ghế" if there is NO stone step, railing, or chair visible in Image 1!).
    - Trace the exact 3D depth order from Camera -> Foreground -> Midground -> Background Wall.
-   - Check which side of a desk/table/counter actually has chairs or open floor space!
-   - If a desk/table is pushed up against a wall (so the chair is IN FRONT of the desk, between the camera and the desk, with no space behind the desk), NEVER tell the model to "ngồi phía sau bàn". Instead describe them sitting ON the chair IN FRONT of the desk ("ngồi trên ghế phía trước bàn", "ngồi xoay nghiêng trên ghế, tay đặt ra sau lên mép bàn")!
+   - If a desk/table is pushed up against a wall (chair is IN FRONT of the desk, between camera and desk), NEVER say "ngồi phía sau bàn"; say "ngồi trên ghế phía trước bàn".
 1. "lightingSummary": Brief 1-sentence summary of the lighting & environment (e.g. "Nắng chiều chếch bên phải, hậu cảnh sáng").
-2. "dontDo": 1 short, specific Vietnamese sentence warning what common mistake to AVOID in this exact scene (e.g. "Tránh đứng chính giữa khung góc rộng 1x làm lộ nền đất trống và người qua lại rối mắt").
-3. "angleAdvice": Concise 1–2 sentences telling the photographer how to adjust camera angle, zoom/distance, or framing for better balance (e.g. "Chuyển sang 3x, hạ máy ngang eo và bước sang trái 1 bước để đặt chủ thể ở điểm 1/3 phải").
+2. "dontDo": 1 short, specific Vietnamese sentence warning what common mistake to AVOID in this exact scene (${
+    deviceType === 'camera'
+      ? 'use camera focal length mm, NOT 1x/3x/5x'
+      : 'e.g. "Tránh đứng chính giữa khung góc rộng 1x làm lộ nền trống"'
+  }).
+3. "angleAdvice": Concise 1–2 sentences telling the photographer how to adjust camera angle, distance, or framing (${
+    deviceType === 'camera'
+      ? 'use mm focal length & step distance, NEVER say 1x/2x/3x/5x'
+      : 'e.g. "Chuyển sang 3x, hạ máy ngang eo và bước sang trái 1 bước để đặt chủ thể ở điểm 1/3 phải"'
+  }).
 4. "gridOverlay": Best composition grid for Image 1, MUST be one of: "rule-of-thirds" | "leading-line" | "symmetry" | "diagonal" | "frame-in-frame".
 5. "sceneVisualPrompt": A concise, vivid English visual description (15–25 words) of the exact background, furniture, colors, and lighting in Image 1.
 6. "phoneSettings": Practical smartphone settings tailored to Image 1:
@@ -910,30 +836,28 @@ Analyze Image 1 carefully and return practical, easy-to-follow guidance in VIETN
    - "iso": e.g. "200"
    - "whiteBalance": e.g. "5400K"
    - "ev": e.g. "+0.3 EV"
-8. "poses": Create 4 DIVERSE, trendy poses (inspired by popular Facebook, Instagram & TikTok portrait/lifestyle photography) specifically tailored to Image 1's environment, furniture, and props (e.g. sitting on the sofa with crossed legs, leaning on a wall/table with chin on hand, standing crossed-leg beside furniture, holding a cup/prop, looking back over shoulder). ${
+8. "poses": Create 4 DIVERSE, trendy poses specifically tailored to Image 1's environment, furniture, and props. ${
+    targetPoint
+      ? `MANDATORY TARGET SPOT (${Math.round(targetPoint.xPercent)}%, ${Math.round(targetPoint.yPercent)}%): The user explicitly tapped (${Math.round(targetPoint.xPercent)}%, ${Math.round(targetPoint.yPercent)}%) on Image 1! ALL 4 poses' "tip", "poseTitle", "xPercent" (MUST be within ±10% of ${Math.round(targetPoint.xPercent)}%), and "skeleton" joints (hips/knees/feet/hands) MUST be positioned RIGHT AT (${Math.round(targetPoint.xPercent)}%, ${Math.round(targetPoint.yPercent)}%) interacting with the exact bench/chair/object there. NEVER place the skeleton on the opposite side of the image!`
+      : ''
+  } ${
     previousPoseTitles && previousPoseTitles.length > 0
       ? `IMPORTANT: The user already saw these poses [${previousPoseTitles.join(', ')}]. Propose 4 COMPLETELY DIFFERENT, fresh pose variations!`
       : ''
   } For each pose provide:
    - "poseId": closest matching id from ALLOWED POSE IDS
-   - "poseTitle": short, catchy Vietnamese pose name (2–5 words, e.g. "Ngồi sofa vắt chân", "Chống cằm tựa bàn", "Đứng bắt chéo chân")
+   - "poseTitle": short, catchy, SPECIFIC Vietnamese pose name (2–5 words describing this exact spot & action, e.g. "Ngồi ghế đá ngắm biển", "Tựa lan can nhìn xa"; NEVER copy generic template names like "Tạo dáng chữ S" verbatim)
    - "tip": 1 clear, grammatically complete Vietnamese sentence (18–30 words) with NO missing words. MUST explicitly specify ALL 3 details:
-     (a) Exact position relative to furniture (e.g. "Ngồi phía sau bàn làm việc", "Ngồi trên ghế da bên phải", "Đứng bên cạnh trái bàn").
-     (b) Explicit left vs right hand action (e.g. "tay phải đặt nhẹ lên mặt bàn cạnh cuốn sách đang mở, tay trái thả lỏng / chống nhẹ cằm").
+     (a) Exact position relative to furniture (e.g. "Ngồi trên ghế phía trước bàn", "Ngồi trên ghế đá bên phải", "Đứng bên cạnh trái bàn").
+     (b) Explicit left vs right hand action (e.g. "tay phải đặt nhẹ lên mặt bàn, tay trái thả lỏng / chống nhẹ cằm").
      (c) Exact gaze direction (e.g. "mắt cúi nhìn xuống trang sách" or "quay mặt nhìn thẳng ống kính").
-   - "xPercent": number 18..82 (horizontal % of Image 1 width where the center of the person should be; 0=left edge of Image 1, 100=right edge of Image 1). CRITICAL: If "tip" mentions standing next to a chair/table/railing, place "xPercent" BESIDE that object (never directly on top of the chair!), on open floor space. If sitting ON a sofa/chair or BEHIND a table, center "xPercent" over the seat or behind the table.
-   - "yPercent": number 42..75 (vertical % of Image 1 height for the center of the person; keep feet grounded naturally on the floor/ground, NOT floating above furniture!).
-   - "scale": number 0.55..1.15 (realistic human height relative to Image 1 height)
-   - "flipHorizontal": boolean. Follow the photography Lead Room rule: if the person stands on the left side (xPercent < 50), orient them facing/leaning toward the center-right background; if on the right side (xPercent > 50), orient them toward center-left.
-   - "skeleton": An object of 20 anatomical body joint coordinates in Image 1 (% of Image 1 width x=0..100 and height y=0..100) that MUST MATCH your "tip" 1-to-1:
-     * Remember viewer coordinates: viewer-LEFT is smaller x, viewer-RIGHT is larger x. If model faces camera, model's RIGHT hand ("rElbow","rWrist","rHand") is on viewer-LEFT, and model's LEFT hand ("lElbow","lWrist","lHand") is on viewer-RIGHT.
-     * If SITTING behind a table/desk: place "lHip" & "rHip" at tabletop height, bend "lKnee" & "rKnee" sharply sideways/horizontally (small y change from hip, NEVER straight vertical standing legs!), and keep "lAnkle"/"rAnkle" tucked naturally underneath.
-     * If SITTING on a sofa/chair/bench: place "lHip" & "rHip" right on top of the visible seat cushion surface, bend "lKnee" & "rKnee" forward over the seat edge, and ground "lAnkle"/"rAnkle"/"lFoot"/"rFoot" on the floor below.
-     * If "tip" says a specific hand/elbow rests on a table/book/railing/armrest/chin: place that exact "lHand"/"rHand" (and elbow/wrist) at the exact (x, y) of that object in Image 1.
-     * If STANDING: keep "lFoot" & "rFoot" planted on the visible floor plane (usually y=74..90) with realistic human limb proportions.
-     * "faceTarget": MUST point in the exact gaze direction described in "tip" (downward toward the book if reading, toward camera center if looking at lens, or sideways if looking aside).
-     Required keys: "head", "faceTarget", "neck", "spineMid" (mid-torso waist curve point), "lShoulder", "rShoulder", "lElbow", "rElbow", "lWrist", "rWrist", "lHand" (fingertips), "rHand", "lHip", "rHip", "lKnee", "rKnee", "lAnkle", "rAnkle", "lFoot" (toes), "rFoot" — each as {"x": number, "y": number}.
-5. "suggestedCrop": Propose a cleaner framing crop box on Image 1 so the photographer can see the ideal composition (removing messy edges, zooming closer to the main background/chair/anchor, placing key elements on the rule-of-thirds):
+   - "xPercent": number 10..90 (horizontal % on Image 1 where the model should stand/sit for this pose)
+   - "yPercent": number 25..82 (vertical % on Image 1 where the model's torso/seat is positioned)
+5. "suggestedCrop": Propose a cleaner framing crop box on Image 1 so the photographer can see the ideal composition (removing messy edges, placing key elements on the rule-of-thirds)${
+    targetPoint
+      ? ` — CRITICAL: The crop box MUST fully include the user's target spot (${Math.round(targetPoint.xPercent)}%, ${Math.round(targetPoint.yPercent)}%) with comfortable margin around it (never crop out the tapped bench/object!)`
+      : ''
+  }:
    - "xPercent": number 0..45 (left edge of crop box as % of Image 1 width)
    - "yPercent": number 0..45 (top edge of crop box as % of Image 1 height)
    - "widthPercent": number 45..100 (width of crop box as % of Image 1 width; xPercent + widthPercent <= 100)
@@ -1037,8 +961,8 @@ CRITICAL RULES:
           typeof item.tip === 'string' && item.tip.trim()
             ? item.tip.trim()
             : POSE_TEMPLATES.find((p) => p.id === safeId)?.defaultTip || '',
-        xPercent: Math.min(82, Math.max(18, Number(item.xPercent) || 50)),
-        yPercent: Math.min(78, Math.max(25, Number(item.yPercent) || 54)),
+        xPercent: Math.min(90, Math.max(10, Number(item.xPercent) || 50)),
+        yPercent: Math.min(82, Math.max(22, Number(item.yPercent) || 54)),
         scale: Math.min(1.3, Math.max(0.55, Number(item.scale) || 0.9)),
         flipHorizontal: Boolean(item.flipHorizontal),
         skeleton: parseSkeleton(item.skeleton),

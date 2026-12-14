@@ -3,8 +3,6 @@ import {
   ChevronDown,
   ChevronUp,
   Flame,
-  Image as ImageIcon,
-  Layers,
   Loader2,
   RotateCw,
   Sparkles,
@@ -253,7 +251,7 @@ export default function AiSuggestionPanel({
 
               {/* Dòng thông báo quyền riêng tư bắt buộc */}
               <p className="pt-1 text-[11px] text-zinc-500 leading-normal">
-                Ảnh (bản thu nhỏ) sẽ được gửi tới Google Gemini để phân tích khi bạn dùng tính năng này.
+                Bản thu nhỏ được gửi tới Gemini để phân tích. OpenAI xử lý dự phòng khi Gemini gặp lỗi kết nối hoặc hạn mức.
               </p>
             </form>
           ) : (
@@ -334,7 +332,7 @@ export default function AiSuggestionPanel({
               </button>
 
               <p className="text-[11px] text-zinc-500 leading-normal">
-                Bản thu nhỏ của cả 2 ảnh sẽ được gửi tới Google Gemini để phân tích chênh lệch màu sắc. Ảnh gốc của bạn giữ nguyên 100% trên máy.
+                Gemini phân tích bản thu nhỏ của hai ảnh. OpenAI xử lý dự phòng khi Gemini gặp lỗi kết nối hoặc hạn mức.
               </p>
             </div>
           )}

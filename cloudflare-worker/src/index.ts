@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import { handleMaskedImageEdit } from './objectRemoval';
+import { openAiFallbackError, runOpenAiVision } from './visionFallback';
 
 export interface Env {
   GEMINI_API_KEY: string;
@@ -174,22 +175,25 @@ export default {
     );
 
     const faceRetouch = url.pathname === '/face-retouch';
-    if ((url.pathname === '/object-removal' || faceRetouch) && request.method === 'POST') {
+    const geminiRestore = url.pathname === '/subject-restore-gemini';
+    const subjectRestore = url.pathname === '/subject-restore' || geminiRestore;
+    if ((url.pathname === '/object-removal' || faceRetouch || subjectRestore) && request.method === 'POST') {
       const headers = { ...cors, 'Cache-Control': 'no-store' };
-      const tool = faceRetouch ? 'Chỉnh gương mặt' : 'Xóa vật thể';
+      const tool = subjectRestore ? 'Lấy nét chủ thể bằng AI' : faceRetouch ? 'Chỉnh gương mặt' : 'Xóa vật thể';
       if (!verifiedUser) {
         return Response.json({ error: `Đăng nhập Google để sử dụng ${tool}.` }, { status: 401, headers });
       }
-      if (!env.OPENAI_API_KEY || !env.OBJECT_REMOVAL_QUOTA) {
+      const apiKey = geminiRestore ? env.GEMINI_API_KEY : env.OPENAI_API_KEY;
+      if (!apiKey || !env.OBJECT_REMOVAL_QUOTA) {
         return Response.json({ error: `Máy chủ chưa cấu hình tính năng ${tool}.` }, { status: 503, headers });
       }
       const configuredLimit = Number(env.AUTH_DAILY_LIMIT || 15);
       const limit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? configuredLimit : 15;
       const quota = env.OBJECT_REMOVAL_QUOTA.get(env.OBJECT_REMOVAL_QUOTA.idFromName(verifiedUser.uid));
-      return handleMaskedImageEdit(request, env.OPENAI_API_KEY, () => quota.fetch('https://quota.internal/reserve', {
+      return handleMaskedImageEdit(request, apiKey, () => quota.fetch('https://quota.internal/reserve', {
         method: 'POST',
         body: JSON.stringify({ limit }),
-      }), cors, faceRetouch);
+      }), cors, geminiRestore ? 'gemini-restore' : subjectRestore ? 'openai-restore' : faceRetouch ? 'face' : 'objects');
     }
 
     const guestLimit = Math.max(1, Number(env.DAILY_LIMIT || 5));
@@ -319,104 +323,14 @@ export default {
       });
     }
 
-    // Route dự phòng Vision khi Google Gemini bị 503/429/quá tải hoặc chặn vùng:
-    // Ưu tiên OpenAI gpt-4o-mini (OPENAI_API_KEY), nếu chưa cấu hình/lỗi mới dùng XAH_API_KEY
-    if (url.pathname === '/vision-fallback') {
-      if (!env.OPENAI_API_KEY && !env.XAH_API_KEY) {
-        return new Response(
-          JSON.stringify({
-            error: 'Proxy chưa được cấu hình OPENAI_API_KEY hoặc XAH_API_KEY cho Vision fallback.',
-          }),
-          { status: 500, headers: { ...cors, 'Content-Type': 'application/json' } },
-        );
-      }
-
-      let fbBody: { payload?: { contents?: Array<{ parts?: Array<any> }> } };
-      try {
-        fbBody = await request.json();
-      } catch {
-        return new Response(JSON.stringify({ error: 'Invalid JSON body' }), {
-          status: 400,
-          headers: { ...cors, 'Content-Type': 'application/json' },
-        });
-      }
-
-      const parts = fbBody?.payload?.contents?.[0]?.parts;
-      if (!Array.isArray(parts) || parts.length === 0) {
-        return new Response(JSON.stringify({ error: 'Thiếu nội dung payload.' }), {
-          status: 400,
-          headers: { ...cors, 'Content-Type': 'application/json' },
-        });
-      }
-
-      const contentItems: any[] = [];
-      for (const p of parts) {
-        if (p?.inline_data?.data && p?.inline_data?.mime_type) {
-          contentItems.push({
-            type: 'image_url',
-            image_url: {
-              url: `data:${p.inline_data.mime_type};base64,${p.inline_data.data}`,
-            },
-          });
-        } else if (typeof p?.text === 'string' && p.text.trim()) {
-          contentItems.push({ type: 'text', text: p.text });
-        }
-      }
-
-      let fallbackRes: Response | null = null;
-      let providerUsed = 'openai';
-
-      if (env.OPENAI_API_KEY) {
-        fallbackRes = await fetch('https://api.openai.com/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${env.OPENAI_API_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini',
-            messages: [{ role: 'user', content: contentItems }],
-            temperature: 0.4,
-            response_format: { type: 'json_object' },
-          }),
-        });
-      }
-
-      if ((!fallbackRes || !fallbackRes.ok) && env.XAH_API_KEY) {
-        providerUsed = 'xah';
-        fallbackRes = await fetch('https://api.xah.io/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${env.XAH_API_KEY}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            model: 'ngphatgi/gemini-3.8-flash',
-            messages: [{ role: 'user', content: contentItems }],
-            temperature: 0.4,
-          }),
-        });
-      }
-
-      if (!fallbackRes || !fallbackRes.ok) {
-        const errText = fallbackRes ? await fallbackRes.text() : 'Vision fallback failed';
-        return new Response(errText, {
-          status: fallbackRes?.status || 502,
-          headers: { ...cors, 'Content-Type': 'application/json' },
-        });
-      }
-
-      const fbData: any = await fallbackRes.json();
-      const outputText = fbData?.choices?.[0]?.message?.content || '';
-
+    async function analysisResponse(response: Response) {
       let nextUsed = currentUsed;
-      if (outputText && env.RATE_LIMIT_KV) {
-        nextUsed = currentUsed + 1;
+      if (response.ok && env.RATE_LIMIT_KV) {
+        nextUsed++;
         await env.RATE_LIMIT_KV.put(quotaKey, String(nextUsed), { expirationTtl: 86400 });
       }
-
-      return new Response(JSON.stringify({ output_text: outputText, provider: providerUsed }), {
-        status: 200,
+      return new Response(response.body, {
+        status: response.status,
         headers: {
           ...cors,
           'Content-Type': 'application/json',
@@ -426,14 +340,7 @@ export default {
       });
     }
 
-    if (!env.GEMINI_API_KEY) {
-      return new Response(
-        JSON.stringify({ error: 'Proxy chưa được cấu hình GEMINI_API_KEY.' }),
-        { status: 500, headers: { ...cors, 'Content-Type': 'application/json' } },
-      );
-    }
-
-    let body: { model?: string; payload?: unknown };
+    let body: { model?: string; payload?: unknown; fallback?: string };
     try {
       body = await request.json();
     } catch {
@@ -443,44 +350,45 @@ export default {
       });
     }
 
-    const model = body.model || 'gemini-2.5-flash';
-    if (!ALLOWED_MODELS.has(model) || !body.payload) {
+    if (url.pathname === '/vision-fallback') {
+      const result = env.OPENAI_API_KEY
+        ? await runOpenAiVision(body?.payload, env.OPENAI_API_KEY)
+        : openAiFallbackError();
+      return analysisResponse(result);
+    }
+
+    const model = body?.model || 'gemini-2.5-flash';
+    if (!ALLOWED_MODELS.has(model) || !body?.payload) {
       return new Response(JSON.stringify({ error: 'Model hoặc payload không hợp lệ.' }), {
         status: 400,
         headers: { ...cors, 'Content-Type': 'application/json' },
       });
     }
 
-    const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-      env.GEMINI_API_KEY,
-    )}`;
-
-    const geminiRes = await fetch(geminiUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body.payload),
-    });
-
-    const responseText = await geminiRes.text();
-
-    let nextUsed = currentUsed;
-    if (geminiRes.ok && env.RATE_LIMIT_KV) {
-      nextUsed = currentUsed + 1;
-      await env.RATE_LIMIT_KV.put(quotaKey, String(nextUsed), {
-        expirationTtl: 86400,
-      });
+    const fallbackKey = body.fallback === 'openai' ? env.OPENAI_API_KEY : undefined;
+    let geminiResponse: Response;
+    if (!env.GEMINI_API_KEY) {
+      geminiResponse = Response.json({ error: 'Proxy chưa được cấu hình GEMINI_API_KEY.' }, { status: 503 });
+    } else {
+      try {
+        const upstream = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+          body: JSON.stringify(body.payload),
+          signal: AbortSignal.timeout(10_000),
+        });
+        geminiResponse = new Response(await upstream.text(), { status: upstream.status });
+      } catch {
+        geminiResponse = Response.json({ error: 'Gemini không phản hồi kịp.' }, { status: 504 });
+      }
     }
 
-    const remaining = Math.max(0, limit - nextUsed);
-
-    return new Response(responseText, {
-      status: geminiRes.status,
-      headers: {
-        ...cors,
-        'Content-Type': 'application/json',
-        'X-RateLimit-Limit': String(limit),
-        'X-RateLimit-Remaining': String(remaining),
-      },
-    });
+    const status = geminiResponse.status;
+    const unavailable = status === 408 || status === 429 || status >= 500
+      || (status === 400 && (await geminiResponse.clone().text()).toLowerCase().includes('location is not supported'));
+    const response = fallbackKey && unavailable
+      ? await runOpenAiVision(body.payload, fallbackKey)
+      : geminiResponse;
+    return analysisResponse(response);
   },
 };
