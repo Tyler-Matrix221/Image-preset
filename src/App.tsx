@@ -12,6 +12,7 @@ import {
   Undo2,
 } from 'lucide-react';
 import SunlightDialog from '@/components/SunlightDialog';
+import { detectSubjectMask } from '@/lib/subjectSharpness';
 import { buildFaceRetouchMask } from '@/lib/faceRetouch';
 import type { SunlightEffect } from '@/lib/sunlight';
 import ObjectRemovalDialog from '@/components/ObjectRemovalDialog';
@@ -111,12 +112,12 @@ export default function App() {
   const [showOriginal, setShowOriginal] = useState(false);
 
   const [removalOpen, setRemovalOpen] = useState(false);
-  const [retouchingFace, setRetouchingFace] = useState(false);
-  const faceRequestRef = useRef<AbortController | null>(null);
+  const [aiPhotoEdit, setAiPhotoEdit] = useState<'face' | 'subject-restore' | null>(null);
+  const aiPhotoRequestRef = useRef<AbortController | null>(null);
   const currentPanelRef = useRef(panel);
 
   useEffect(() => { currentPanelRef.current = panel; }, [panel]);
-  useEffect(() => () => { faceRequestRef.current?.abort(); }, []);
+  useEffect(() => () => { aiPhotoRequestRef.current?.abort(); }, []);
   const [sunlightOpen, setSunlightOpen] = useState(false);
   const [history, setHistory] = useState<EditHistory>(() => ({
     entries: [{ params: clampParams(DEFAULT_PARAMS), patches: [], sunlight: null }],
@@ -303,43 +304,48 @@ export default function App() {
     else renderEditedPhoto(engine, sunlight);
   }, [ready, activeMode, editedPreview, previewSrc, showOriginal, renderEditedPhoto, sunlight]);
 
-  async function handleFaceRetouch() {
+  async function handleAiPhotoEdit(mode: 'face' | 'subject-restore') {
     const image = fullImageRef.current;
-    if (!image || !editedPreview || faceRequestRef.current) return;
+    if (!image || !editedPreview || aiPhotoRequestRef.current) return;
+    const sharpening = mode === 'subject-restore';
+    const action = sharpening ? 'Làm nét ảnh' : 'Chỉnh gương mặt';
     if (!hasDemoProxy()) {
-      setError('Máy chủ chưa cấu hình tính năng Chỉnh gương mặt.');
+      setError(`Máy chủ chưa cấu hình tính năng ${action}.`);
       return;
     }
     if (!authUser) {
-      setError('Đăng nhập Google để tự động chỉnh gương mặt.');
+      setError(`Đăng nhập Google để dùng ${action}.`);
       return;
     }
 
     const request = new AbortController();
-    faceRequestRef.current = request;
-    setRetouchingFace(true);
+    aiPhotoRequestRef.current = request;
+    setAiPhotoEdit(mode);
     setError(null);
     const timeout = window.setTimeout(() => request.abort('timeout'), 300_000);
     try {
-      const mask = await buildFaceRetouchMask(editedPreview, request.signal);
-      const patch = await requestMaskedEdit({ image, mask, patches, size: 1024, mode: 'face', signal: request.signal });
+      const mask = sharpening
+        ? await detectSubjectMask(editedPreview, request.signal)
+        : await buildFaceRetouchMask(editedPreview, request.signal);
+      const size = sharpening && Math.max(image.naturalWidth, image.naturalHeight) >= 1600 ? 2048 : 1024;
+      const patch = await requestMaskedEdit({ image, mask, patches, size, mode, signal: request.signal });
       request.signal.throwIfAborted();
       const current = historyRef.current;
       if (fullImageRef.current !== image || current.entries[current.index].patches !== patches) {
-        setError('Ảnh đã thay đổi trong lúc xử lý. Hãy thử chỉnh gương mặt lại.');
+        setError('Ảnh đã thay đổi trong lúc xử lý. Hãy thử lại.');
         return;
       }
       commitPhotoEdit((entry) => ({ ...entry, patches: [...entry.patches, patch] }));
     } catch (cause) {
-      if (request.signal.reason === 'timeout') setError('Chỉnh gương mặt phản hồi quá lâu. Hãy thử lại.');
+      if (request.signal.reason === 'timeout') setError(`${action} phản hồi quá lâu. Hãy thử lại.`);
       else if (!request.signal.aborted) {
-        setError(cause instanceof Error ? cause.message : 'Không chỉnh được gương mặt.');
+        setError(cause instanceof Error ? cause.message : `Không thực hiện được ${action.toLowerCase()}.`);
       }
     } finally {
       window.clearTimeout(timeout);
-      if (faceRequestRef.current === request) {
-        faceRequestRef.current = null;
-        setRetouchingFace(false);
+      if (aiPhotoRequestRef.current === request) {
+        aiPhotoRequestRef.current = null;
+        setAiPhotoEdit(null);
       }
     }
   }
@@ -354,9 +360,9 @@ export default function App() {
 
   const handleFile = useCallback(async (file: File) => {
     const requestId = ++photoRequestRef.current;
-    faceRequestRef.current?.abort();
-    faceRequestRef.current = null;
-    setRetouchingFace(false);
+    aiPhotoRequestRef.current?.abort();
+    aiPhotoRequestRef.current = null;
+    setAiPhotoEdit(null);
     setError(null);
     setRemovalOpen(false);
     setSunlightOpen(false);
@@ -789,8 +795,9 @@ export default function App() {
             onHoldOriginal={setShowOriginal}
             onChangePhoto={() => changePhotoInputRef.current?.click()}
             onSunlight={() => setSunlightOpen(true)}
-            onFaceRetouch={handleFaceRetouch}
-            retouchingFace={retouchingFace}
+            onSubjectSharpness={() => handleAiPhotoEdit('subject-restore')}
+            onFaceRetouch={() => handleAiPhotoEdit('face')}
+            aiPhotoEdit={aiPhotoEdit}
             onRemoveObjects={() => {
               if (hasDemoProxy()) setRemovalOpen(true);
               else setError('Máy chủ chưa cấu hình tính năng Xóa vật thể.');

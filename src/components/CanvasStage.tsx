@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Columns2, Eraser, LoaderCircle, MoveHorizontal, RefreshCw, ScanFace, Sun } from 'lucide-react';
+import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, RefreshCw, ScanFace, Sun } from 'lucide-react';
 
 interface CanvasStageProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -9,8 +9,9 @@ interface CanvasStageProps {
   onChangePhoto?: () => void;
   onRemoveObjects?: () => void;
   onSunlight?: () => void;
+  onSubjectSharpness?: () => void;
   onFaceRetouch?: () => void;
-  retouchingFace?: boolean;
+  aiPhotoEdit?: 'face' | 'subject-restore' | null;
 }
 
 export default function CanvasStage({
@@ -21,9 +22,12 @@ export default function CanvasStage({
   onChangePhoto,
   onRemoveObjects,
   onSunlight,
+  onSubjectSharpness,
   onFaceRetouch,
-  retouchingFace,
+  aiPhotoEdit,
 }: CanvasStageProps) {
+  const retouchingFace = aiPhotoEdit === 'face';
+  const sharpening = aiPhotoEdit === 'subject-restore';
   const [compareMode, setCompareMode] = useState(false);
   const [splitPos, setSplitPos] = useState(50);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -116,13 +120,26 @@ export default function CanvasStage({
             <button
               type="button"
               onClick={onFaceRetouch}
-              disabled={retouchingFace}
+              disabled={Boolean(aiPhotoEdit)}
               title="Tự động chỉnh mắt và da bằng OpenAI. Gửi vùng gương mặt và dùng một lượt chỉnh ảnh."
               aria-label={retouchingFace ? 'Đang xử lý gương mặt' : 'Tự động chỉnh gương mặt'}
               className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-xs backdrop-blur-xs transition-colors hover:bg-white disabled:opacity-60"
             >
               {retouchingFace ? <LoaderCircle size={12} className="animate-spin" /> : <ScanFace size={12} />}
               <span>{retouchingFace ? 'Đang xử lý' : 'Chỉnh gương mặt'}</span>
+            </button>
+          )}
+          {onSubjectSharpness && (
+            <button
+              type="button"
+              onClick={onSubjectSharpness}
+              disabled={Boolean(aiPhotoEdit)}
+              aria-busy={sharpening}
+              title="Gửi ảnh đến Gemini và dùng một lượt chỉnh ảnh."
+              className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-xs backdrop-blur-xs transition-colors hover:bg-white disabled:opacity-60"
+            >
+              {sharpening ? <LoaderCircle size={12} className="animate-spin" /> : <Focus size={12} />}
+              <span>{sharpening ? 'Đang xử lý' : 'Làm nét ảnh'}</span>
             </button>
           )}
           {onSunlight && (

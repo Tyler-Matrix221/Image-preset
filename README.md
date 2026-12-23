@@ -16,6 +16,7 @@
   - Hỗ trợ **5 lượt AI miễn phí/ngày** qua Cloudflare Worker Proxy (`cloudflare-worker/`), hoặc nhập API Key cá nhân trong Cài đặt.
 - **Tinh chỉnh thủ công & Lịch sử:** 10 thanh ánh sáng/màu sắc + HSL 8 dải màu + nút Hoàn tác / Làm lại (Undo / Redo).
 - **Xóa vật thể:** Tô vùng cần xóa, xem thử kết quả điền nền, rồi áp dụng vào ảnh đang chỉnh. Hỗ trợ hoàn tác và xuất ở kích thước gốc.
+- **Làm nét ảnh:** Bấm một lần để Gemini hỗ trợ làm nét người mẫu. Kết quả xuất hiện ngay trong ảnh đang chỉnh và có thể hoàn tác.
 - **Chỉnh gương mặt:** Một nút để tự nhận diện gương mặt, chỉnh nhẹ vùng mắt và da, rồi áp dụng kết quả. MediaPipe nhận diện trên thiết bị và OpenAI xử lý vùng ảnh quanh mặt. Hỗ trợ ảnh có một người và dùng chung lượt chỉnh ảnh với Xóa vật thể.
 - **So sánh & Xuất ảnh đa nền tảng:** Thanh kéo chia đôi **Trước / Sau**, nút **Giữ để xem gốc**, thanh **Cường độ (0–100%)**, và xuất ảnh theo kích thước **Ảnh gốc**, **TikTok/Reels (9:16)**, **Facebook/IG (4:5, 1:1, 16:9)** định dạng JPEG/PNG.
 

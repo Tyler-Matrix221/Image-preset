@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react';
-import { Camera, Image as ImageIcon, Loader2, Sparkles, Upload, X } from 'lucide-react';
+import { Loader2, Sparkles, Upload, X } from 'lucide-react';
 import {
   clonePresetFromReferenceImage,
   DemoLimitReachedError,
@@ -222,7 +222,7 @@ export default function ClonePresetModal({
 
           {/* Dòng ghi chú bảo mật */}
           <p className="text-[11px] text-zinc-500 leading-normal">
-            Bản thu nhỏ của ảnh mẫu sẽ được gửi tới Google Gemini để phân tích bảng màu và tạo thông số. Ảnh gốc của bạn giữ an toàn 100% trên máy.
+            Gemini phân tích bản thu nhỏ của ảnh mẫu. OpenAI xử lý dự phòng khi Gemini gặp lỗi kết nối hoặc hạn mức.
           </p>
         </div>
 

@@ -1,11 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   ChevronDown,
   Crop,
   Eye,
   EyeOff,
-  FlipHorizontal2,
   Grid3x3,
   ImagePlus,
   Loader2,
@@ -28,17 +27,13 @@ import {
   hasAiAccess,
   hasDemoProxy,
   type DemoQuota,
-  type DynamicSkeleton,
   type ModelGender,
   type PoseSuggestion,
   type ShootingDevice,
   type ShootingGuideResult,
-  type SuggestedCrop,
 } from '@/lib/geminiApi';
 import { loadImage } from '@/lib/imageEngine';
-import { extractSkeletonFromImage } from '@/lib/poseDetector';
 import { POSE_TEMPLATES, getPoseById, type PoseTemplate } from '@/rules/poseTemplates';
-import { buildSoftSilhouette } from '@/rules/softPoseRenderer';
 
 interface ShootingCoachTabProps {
   hasApiKey: boolean;
@@ -64,8 +59,6 @@ export default function ShootingCoachTab({
   const [sceneExif, setSceneExif] = useState<PhotoExif | null>(null);
 
   const [refUrl, setRefUrl] = useState<string | null>(null);
-  const [refSkeleton, setRefSkeleton] = useState<DynamicSkeleton | null>(null);
-  const [isDetectingRefPose, setIsDetectingRefPose] = useState(false);
   const [zoomedRefOpen, setZoomedRefOpen] = useState(false);
   const [modelGender, setModelGender] = useState<ModelGender>('female');
   const [analyzedGender, setAnalyzedGender] = useState<ModelGender | null>(null);
@@ -77,17 +70,16 @@ export default function ShootingCoachTab({
   const [croppedFile, setCroppedFile] = useState<File | null>(null);
   const [cropPreviewActive, setCropPreviewActive] = useState(false);
 
-  // Khung dáng đang chọn & vị trí kéo thả trên ảnh (mặc định ẩn khi mới tải ảnh)
+  // Gợi ý dáng đang chọn (hiển thị câu hướng dẫn & ảnh mẫu)
   const [selectedPoseId, setSelectedPoseId] = useState<string>(POSE_TEMPLATES[0].id);
   const [selectedAiPoseIndex, setSelectedAiPoseIndex] = useState<number>(0);
-  const [posePos, setPosePos] = useState({ x: 50, y: 54, scale: 0.9 });
-  const [skeletonOffset, setSkeletonOffset] = useState({ dx: 0, dy: 0 });
-  const [flipPose, setFlipPose] = useState(false);
   const [showOverlay, setShowOverlay] = useState(false);
   const [showGrid, setShowGrid] = useState(false);
   const [showAllPoses, setShowAllPoses] = useState(false);
   const [deviceType, setDeviceType] = useState<ShootingDevice>('phone');
   const [targetPoint, setTargetPoint] = useState<{ xPercent: number; yPercent: number } | null>(null);
+  const [analyzedTargetPoint, setAnalyzedTargetPoint] = useState<{ xPercent: number; yPercent: number } | null>(null);
+  const [poseIntent, setPoseIntent] = useState<'auto' | 'sitting' | 'standing' | 'leaning' | 'walking'>('auto');
   const [userNote, setUserNote] = useState('');
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
@@ -97,8 +89,6 @@ export default function ShootingCoachTab({
   const outerStageRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  const draggingPoseRef = useRef(false);
-  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const [imgBoxSize, setImgBoxSize] = useState<{ width: number; height: number } | null>(null);
 
   // Đồng bộ kích thước stageRef khớp chính xác 100% với khung ảnh thật (không tính viền đen)
@@ -148,9 +138,8 @@ export default function ShootingCoachTab({
     setGuide(null);
     setAnalyzedGender(null);
     setTargetPoint(null);
+    setAnalyzedTargetPoint(null);
     setMoreMenuOpen(false);
-    setPosePos({ x: 50, y: 54, scale: 0.9 });
-    setSkeletonOffset({ dx: 0, dy: 0 });
 
     const exif = await readBasicExif(file);
     setSceneExif(exif);
@@ -169,27 +158,12 @@ export default function ShootingCoachTab({
     if (refUrl) URL.revokeObjectURL(refUrl);
     const url = URL.createObjectURL(file);
     setRefUrl(url);
-    setRefSkeleton(null);
-    setIsDetectingRefPose(true);
-    try {
-      const img = await loadImage(file);
-      const sk = await extractSkeletonFromImage(img);
-      if (sk) {
-        setRefSkeleton(sk);
-        setSkeletonOffset({ dx: 0, dy: 0 });
-        setShowOverlay(true);
-      }
-    } catch {
-      // Nếu MediaPipe chưa tải được vẫn giữ ảnh mẫu để user xem PiP & dùng cho AI
-    } finally {
-      setIsDetectingRefPose(false);
-    }
+    setShowOverlay(true);
   };
 
   const handleClearRef = () => {
     if (refUrl) URL.revokeObjectURL(refUrl);
     setRefUrl(null);
-    setRefSkeleton(null);
     if (refInputRef.current) refInputRef.current.value = '';
   };
 
@@ -217,6 +191,18 @@ export default function ShootingCoachTab({
         ?.map((p) => p.poseTitle || getPoseById(p.poseId).name)
         .filter(Boolean);
 
+      const intentText =
+        poseIntent === 'sitting'
+          ? 'Ngồi'
+          : poseIntent === 'standing'
+          ? 'Đứng'
+          : poseIntent === 'leaning'
+          ? 'Tựa'
+          : poseIntent === 'walking'
+          ? 'Bước đi'
+          : '';
+      const combinedNote = [intentText, userNote.trim()].filter(Boolean).join(', ');
+
       const result = await analyzeShootingScene({
         sceneImage: sceneImg,
         referenceImage: refImg,
@@ -224,13 +210,14 @@ export default function ShootingCoachTab({
         modelGender,
         deviceType,
         targetPoint,
-        userNote,
+        userNote: combinedNote,
         previousPoseTitles,
       });
 
       onQuotaUpdated(getDemoQuota());
       setGuide(result);
       setAnalyzedGender(modelGender);
+      setAnalyzedTargetPoint(targetPoint ? { ...targetPoint } : null);
       setShowOverlay(true);
       setShowGrid(true);
       setShowAllPoses(false);
@@ -279,9 +266,6 @@ export default function ShootingCoachTab({
         const first = result.poses[0];
         setSelectedPoseId(first.poseId);
         setSelectedAiPoseIndex(0);
-        setPosePos({ x: first.xPercent, y: first.yPercent, scale: first.scale });
-        setSkeletonOffset({ dx: 0, dy: 0 });
-        setFlipPose(Boolean(first.flipHorizontal));
       }
     } catch (err) {
       onQuotaUpdated(getDemoQuota());
@@ -295,74 +279,39 @@ export default function ShootingCoachTab({
     }
   };
 
-  const remapPoseForCrop = (
-    pos: { x: number; y: number; scale: number },
-    crop: SuggestedCrop,
-    toCropped: boolean,
-  ) => {
-    if (toCropped) {
-      return {
-        x: Math.min(88, Math.max(12, ((pos.x - crop.xPercent) / crop.widthPercent) * 100)),
-        y: Math.min(85, Math.max(15, ((pos.y - crop.yPercent) / crop.heightPercent) * 100)),
-        scale: Math.min(1.25, Math.max(0.55, pos.scale / (crop.heightPercent / 100))),
-      };
-    }
-    return {
-      x: Math.min(88, Math.max(12, crop.xPercent + (pos.x / 100) * crop.widthPercent)),
-      y: Math.min(85, Math.max(15, crop.yPercent + (pos.y / 100) * crop.heightPercent)),
-      scale: Math.min(1.25, Math.max(0.55, pos.scale * (crop.heightPercent / 100))),
-    };
-  };
-
   const handleToggleCropPreview = () => {
     if (!guide?.suggestedCrop || !croppedUrl) return;
-    const next = !cropPreviewActive;
-    setCropPreviewActive(next);
-    setPosePos((prev) => remapPoseForCrop(prev, guide.suggestedCrop!, next));
+    setCropPreviewActive((prev) => !prev);
   };
 
   const handleSelectAiPose = (p: PoseSuggestion, idx: number) => {
     setSelectedPoseId(p.poseId);
     setSelectedAiPoseIndex(idx);
-    setFlipPose(Boolean(p.flipHorizontal));
-    setSkeletonOffset({ dx: 0, dy: 0 });
-    setRefSkeleton(null);
-    const base = { x: p.xPercent, y: p.yPercent, scale: p.scale };
-    if (cropPreviewActive && guide?.suggestedCrop) {
-      setPosePos(remapPoseForCrop(base, guide.suggestedCrop, true));
-    } else {
-      setPosePos(base);
-    }
     setShowOverlay(true);
   };
+
+  const sortedLibraryPoses = useMemo(() => {
+    const note = userNote.toLowerCase();
+    const score = (tpl: PoseTemplate): number => {
+      let s = 0;
+      if (modelGender === 'couple' && tpl.category === '2 người') s += 10;
+      if ((poseIntent === 'sitting' || note.includes('ngồi')) && tpl.category === 'Ngồi') s += 8;
+      if ((poseIntent === 'standing' || note.includes('đứng')) && tpl.category === 'Đứng') s += 8;
+      if (
+        (poseIntent === 'leaning' || note.includes('tựa')) &&
+        (tpl.id.includes('lean') || tpl.category === 'Bán thân')
+      ) {
+        s += 8;
+      }
+      if (poseIntent === 'walking' && tpl.category === 'Chuyển động') s += 8;
+      return s;
+    };
+    return [...POSE_TEMPLATES].sort((a, b) => score(b) - score(a));
+  }, [modelGender, poseIntent, userNote]);
 
   const handleSelectLibraryPose = (p: PoseTemplate) => {
     setSelectedPoseId(p.id);
-    setSkeletonOffset({ dx: 0, dy: 0 });
-    setRefSkeleton(null);
     setShowOverlay(true);
-  };
-
-  const updatePoseDrag = (clientX: number, clientY: number) => {
-    const el = stageRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-
-    if (activeDynamicSkeleton && dragStartRef.current) {
-      const dxPct = ((clientX - dragStartRef.current.x) / rect.width) * 100;
-      const dyPct = ((clientY - dragStartRef.current.y) / rect.height) * 100;
-      dragStartRef.current = { x: clientX, y: clientY };
-      setSkeletonOffset((prev) => ({
-        dx: Math.min(45, Math.max(-45, prev.dx + dxPct)),
-        dy: Math.min(45, Math.max(-45, prev.dy + dyPct)),
-      }));
-      return;
-    }
-
-    const x = Math.min(88, Math.max(12, ((clientX - rect.left) / rect.width) * 100));
-    const y = Math.min(85, Math.max(15, ((clientY - rect.top) / rect.height) * 100));
-    setPosePos((prev) => ({ ...prev, x, y }));
   };
 
   const activeTemplate = getPoseById(selectedPoseId);
@@ -370,10 +319,7 @@ export default function ShootingCoachTab({
     !showAllPoses && guide?.poses
       ? guide.poses[selectedAiPoseIndex] || guide.poses.find((p) => p.poseId === selectedPoseId)
       : undefined;
-  const activeDynamicSkeleton = refSkeleton || (!showAllPoses ? activeAiPose?.skeleton : undefined);
-  const activeTipText = refSkeleton
-    ? 'Khung dáng được tách tự động từ Ảnh mẫu của bạn (kéo để chỉnh vị trí).'
-    : activeAiPose?.tip || activeTemplate.defaultTip;
+  const activeTipText = activeAiPose?.tip || activeTemplate.defaultTip;
   const activeRefPhotoUrl = refUrl || null;
 
   return (
@@ -455,30 +401,8 @@ export default function ShootingCoachTab({
             <div
               ref={stageRef}
               style={imgBoxSize ? { width: imgBoxSize.width, height: imgBoxSize.height } : undefined}
-              onPointerDown={(e) => {
-                if (!showOverlay) return;
-                draggingPoseRef.current = true;
-                dragStartRef.current = { x: e.clientX, y: e.clientY };
-                e.currentTarget.setPointerCapture(e.pointerId);
-                if (!activeDynamicSkeleton) {
-                  updatePoseDrag(e.clientX, e.clientY);
-                }
-              }}
-              onPointerMove={(e) => {
-                if (!draggingPoseRef.current || !showOverlay) return;
-                updatePoseDrag(e.clientX, e.clientY);
-              }}
-              onPointerUp={() => {
-                draggingPoseRef.current = false;
-                dragStartRef.current = null;
-              }}
-              onPointerCancel={() => {
-                draggingPoseRef.current = false;
-                dragStartRef.current = null;
-              }}
               onClick={(e) => {
                 setMoreMenuOpen(false);
-                if (draggingPoseRef.current) return;
                 const el = stageRef.current;
                 if (!el) return;
                 const rect = el.getBoundingClientRect();
@@ -487,9 +411,9 @@ export default function ShootingCoachTab({
                 const yPercent = Math.min(92, Math.max(8, ((e.clientY - rect.top) / rect.height) * 100));
                 setTargetPoint({ xPercent, yPercent });
               }}
-              className={`relative flex items-center justify-center overflow-hidden rounded-xl select-none ${
+              className={`relative flex items-center justify-center overflow-hidden rounded-xl select-none cursor-crosshair ${
                 imgBoxSize ? '' : 'max-h-full max-w-full'
-              } ${showOverlay ? 'touch-none cursor-move' : 'cursor-crosshair'}`}
+              }`}
             >
               <img
                 ref={imgRef}
@@ -558,8 +482,16 @@ export default function ShootingCoachTab({
                 </svg>
               )}
 
-              {/* Khung lưới 1/3 đề xuất crop góc chụp */}
-              {!cropPreviewActive && guide?.suggestedCrop && (
+              {/* Khung lưới 1/3 đề xuất crop góc chụp (ẩn nếu người dùng vừa ghim điểm mới ngoài vùng crop cũ) */}
+              {!cropPreviewActive &&
+                guide?.suggestedCrop &&
+                (!targetPoint ||
+                  (targetPoint.xPercent >= guide.suggestedCrop.xPercent &&
+                    targetPoint.xPercent <=
+                      guide.suggestedCrop.xPercent + guide.suggestedCrop.widthPercent &&
+                    targetPoint.yPercent >= guide.suggestedCrop.yPercent &&
+                    targetPoint.yPercent <=
+                      guide.suggestedCrop.yPercent + guide.suggestedCrop.heightPercent)) && (
                 <div
                   className="pointer-events-none absolute border-2 border-dashed border-amber-400/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]"
                   style={{
@@ -579,171 +511,46 @@ export default function ShootingCoachTab({
                 </div>
               )}
 
-              {/* Lớp khung dáng nét trắng: ưu tiên Dynamic Skeleton (MediaPipe hoặc AI) */}
-              {showOverlay && activeDynamicSkeleton ? (
-                (() => {
-                  const sk: DynamicSkeleton = activeDynamicSkeleton;
-                  const boxW = imgBoxSize?.width || 300;
-                  const boxH = imgBoxSize?.height || 400;
-                  const sc = cropPreviewActive ? guide?.suggestedCrop : undefined;
-                  const centerX = sc
-                    ? ((sk.neck.x - sc.xPercent) / sc.widthPercent) * 100
-                    : sk.neck.x;
-
-                  const mapPt = (pt: { x: number; y: number }) => {
-                    let px = sc ? ((pt.x - sc.xPercent) / sc.widthPercent) * 100 : pt.x;
-                    const py = sc ? ((pt.y - sc.yPercent) / sc.heightPercent) * 100 : pt.y;
-                    if (flipPose) {
-                      px = centerX - (px - centerX);
-                    }
-                    return {
-                      x: ((px + skeletonOffset.dx) / 100) * boxW,
-                      y: ((py + skeletonOffset.dy) / 100) * boxH,
-                    };
-                  };
-
-                  const mapped = {
-                    head: mapPt(sk.head),
-                    faceTarget: sk.faceTarget ? mapPt(sk.faceTarget) : undefined,
-                    neck: mapPt(sk.neck),
-                    spineMid: sk.spineMid ? mapPt(sk.spineMid) : undefined,
-                    lShoulder: mapPt(sk.lShoulder),
-                    rShoulder: mapPt(sk.rShoulder),
-                    lElbow: mapPt(sk.lElbow),
-                    rElbow: mapPt(sk.rElbow),
-                    lWrist: mapPt(sk.lWrist),
-                    rWrist: mapPt(sk.rWrist),
-                    lHand: sk.lHand ? mapPt(sk.lHand) : undefined,
-                    rHand: sk.rHand ? mapPt(sk.rHand) : undefined,
-                    lHip: mapPt(sk.lHip),
-                    rHip: mapPt(sk.rHip),
-                    lKnee: mapPt(sk.lKnee),
-                    rKnee: mapPt(sk.rKnee),
-                    lAnkle: mapPt(sk.lAnkle),
-                    rAnkle: mapPt(sk.rAnkle),
-                    lFoot: sk.lFoot ? mapPt(sk.lFoot) : undefined,
-                    rFoot: sk.rFoot ? mapPt(sk.rFoot) : undefined,
-                  };
-
-                  const sil = buildSoftSilhouette(mapped, modelGender);
-
-                  return (
-                    <svg
-                      viewBox={`0 0 ${boxW} ${boxH}`}
-                      className="pointer-events-none absolute inset-0 h-full w-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)]"
-                      fill="none"
-                    >
-                      {/* Vòng tròn nét đứt định vị đầu + mũi tên hướng nhìn */}
-                      <circle
-                        cx={sil.headCx}
-                        cy={sil.headCy}
-                        r={sil.headR}
-                        stroke="rgba(255,255,255,0.85)"
-                        strokeWidth="2"
-                        strokeDasharray="4 4"
-                      />
-                      {sil.gazeArrowPath && (
-                        <path
-                          d={sil.gazeArrowPath}
-                          stroke="rgba(253,224,71,0.95)"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      )}
-
-                      {/* Trục nghiêng thân người */}
-                      <path
-                        d={sil.torsoCurvePath}
-                        stroke="rgba(255,255,255,0.7)"
-                        strokeWidth="2"
-                        strokeDasharray="5 5"
-                        strokeLinecap="round"
-                      />
-
-                      {/* Đường nét đứt + mũi tên chỉ hướng Tay & Chân */}
-                      <g
-                        stroke="rgba(255,255,255,0.96)"
-                        strokeWidth="2.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      >
-                        <path d={sil.leftArmPath} strokeDasharray="6 5" />
-                        <path d={sil.rightArmPath} strokeDasharray="6 5" />
-                        <path d={sil.leftLegPath} strokeDasharray="7 5" />
-                        <path d={sil.rightLegPath} strokeDasharray="7 5" />
-
-                        {sil.leftArmArrow && <path d={sil.leftArmArrow} />}
-                        {sil.rightArmArrow && <path d={sil.rightArmArrow} />}
-                        {sil.leftLegArrow && <path d={sil.leftLegArrow} />}
-                        {sil.rightLegArrow && <path d={sil.rightLegArrow} />}
-                      </g>
-                    </svg>
-                  );
-                })()
-              ) : showOverlay ? (
+              {/* Ghim điểm vị trí muốn chụp (do user chạm) hoặc điểm AI gợi ý trên ảnh */}
+              {(targetPoint || (showOverlay && activeAiPose)) && (
                 <div
-                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2"
+                  className="pointer-events-auto absolute z-20 -translate-x-1/2 -translate-y-full transition-all duration-200"
                   style={{
-                    left: `${posePos.x}%`,
-                    top: `${posePos.y}%`,
-                    height: `${Math.round(posePos.scale * 62)}%`,
-                    aspectRatio: '200 / 320',
+                    left: `${(targetPoint || activeAiPose!).xPercent}%`,
+                    top: `${(targetPoint || activeAiPose!).yPercent}%`,
                   }}
-                >
-                  <svg
-                    viewBox="0 0 200 320"
-                    className="h-full w-full drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)] transition-transform duration-150"
-                    style={flipPose ? { transform: 'scaleX(-1)' } : undefined}
-                    fill="none"
-                  >
-                    {activeTemplate.head && (
-                      <circle
-                        cx={activeTemplate.head.cx}
-                        cy={activeTemplate.head.cy}
-                        r={activeTemplate.head.r}
-                        stroke="rgba(255,255,255,0.88)"
-                        strokeWidth="2.4"
-                        strokeDasharray="5 4"
-                      />
-                    )}
-                    {activeTemplate.paths.map((d, idx) => (
-                      <path
-                        key={idx}
-                        d={d}
-                        stroke="rgba(255,255,255,0.9)"
-                        strokeWidth="2.4"
-                        strokeDasharray="6 5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    ))}
-                  </svg>
-                </div>
-              ) : null}
-
-              {/* Ghim điểm vị trí muốn chụp khi người dùng chạm lên ảnh */}
-              {targetPoint && (
-                <div
-                  className="pointer-events-auto absolute z-20 -translate-x-1/2 -translate-y-full"
-                  style={{ left: `${targetPoint.xPercent}%`, top: `${targetPoint.yPercent}%` }}
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <div className="flex items-center gap-1 rounded-full border border-amber-300 bg-zinc-950/85 px-2 py-0.5 text-[10.5px] font-semibold text-amber-300 shadow-lg backdrop-blur-xs">
-                    <MapPin size={11} className="shrink-0 text-amber-400" />
-                    <span>Vị trí chụp</span>
-                    <button
-                      type="button"
-                      onClick={() => setTargetPoint(null)}
-                      className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-white/15 hover:text-white"
-                      title="Xóa điểm vị trí"
-                      aria-label="Xóa điểm vị trí"
-                    >
-                      <X size={10} />
-                    </button>
+                  <div
+                    className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold shadow-lg backdrop-blur-xs ${
+                      targetPoint
+                        ? 'border-amber-300 bg-zinc-950/85 text-amber-300'
+                        : 'border-sky-300/90 bg-zinc-950/80 text-sky-200'
+                    }`}
+                  >
+                    <MapPin
+                      size={11}
+                      className={`shrink-0 ${targetPoint ? 'text-amber-400' : 'text-sky-400'}`}
+                    />
+                    <span>{targetPoint ? 'Vị trí chụp' : 'Vị trí gợi ý'}</span>
+                    {targetPoint && (
+                      <button
+                        type="button"
+                        onClick={() => setTargetPoint(null)}
+                        className="ml-0.5 rounded-full p-0.5 text-zinc-400 hover:bg-white/15 hover:text-white"
+                        title="Xóa điểm vị trí"
+                        aria-label="Xóa điểm vị trí"
+                      >
+                        <X size={10} />
+                      </button>
+                    )}
                   </div>
-                  <div className="mx-auto h-2 w-0.5 bg-amber-400" />
-                  <div className="mx-auto h-2 w-2 rounded-full border border-white bg-amber-400 shadow" />
+                  <div className={`mx-auto h-2 w-0.5 ${targetPoint ? 'bg-amber-400' : 'bg-sky-400'}`} />
+                  <div
+                    className={`mx-auto h-2.5 w-2.5 rounded-full border border-white shadow ${
+                      targetPoint ? 'bg-amber-400' : 'bg-sky-400'
+                    }`}
+                  />
                 </div>
               )}
 
@@ -786,14 +593,14 @@ export default function ShootingCoachTab({
 
             {/* Nút điều khiển tối giản góc dưới phải ảnh */}
             <div className="absolute bottom-3 right-3 z-20 flex items-center gap-1.5">
-              {(guide || refSkeleton || showAllPoses) && (
+              {(guide || showAllPoses) && (
                 <button
                   type="button"
                   onClick={() => setShowOverlay((s) => !s)}
                   className="inline-flex items-center gap-1 rounded-full border border-white/20 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium text-white backdrop-blur-xs hover:bg-zinc-900"
                 >
                   {showOverlay ? <EyeOff size={12} /> : <Eye size={12} />}
-                  <span>{showOverlay ? 'Ẩn dáng' : 'Hiện dáng'}</span>
+                  <span>{showOverlay ? 'Ẩn gợi ý' : 'Hiện gợi ý'}</span>
                 </button>
               )}
               <button
@@ -835,19 +642,6 @@ export default function ShootingCoachTab({
                       </span>
                       {showGrid && <span className="text-[10px] font-bold text-amber-600">Bật</span>}
                     </button>
-                    {showOverlay && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setFlipPose((f) => !f);
-                          setMoreMenuOpen(false);
-                        }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left hover:bg-zinc-50"
-                      >
-                        <FlipHorizontal2 size={13} className="text-zinc-500" />
-                        Lật hướng dáng
-                      </button>
-                    )}
                     {croppedUrl && (
                       <button
                         type="button"
@@ -871,189 +665,208 @@ export default function ShootingCoachTab({
 
           {/* Khu vực điều khiển bên dưới */}
           <div className="relative z-10 max-h-[52dvh] shrink-0 space-y-2 sm:space-y-3 overflow-y-auto overscroll-contain border-t border-zinc-200 bg-white px-3 py-2.5 sm:px-4 sm:py-3 shadow-[0_-4px_24px_rgba(0,0,0,0.06)]">
-            {/* Dải chọn dáng (giống thanh chọn dáng bên dưới của Huawei) */}
+            {/* Dải chọn dáng AI hoặc Dropdown thư viện dáng mẫu (0 token) */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-[11.5px]">
                 <span className="font-semibold text-zinc-700">
                   {guide && !showAllPoses
-                    ? 'Dáng AI gợi ý (kéo khung trên ảnh để chỉnh vị trí)'
+                    ? 'Dáng AI gợi ý (chạm ảnh để đổi vị trí 📍)'
                     : 'Thư viện dáng mẫu (Miễn phí)'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowAllPoses((s) => !s)}
-                  className="font-medium text-amber-700 hover:underline"
-                >
-                  {showAllPoses ? (guide ? 'Xem dáng AI' : 'Thu gọn') : 'Xem tất cả dáng'}
-                </button>
+                {guide && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllPoses((s) => !s)}
+                    className="font-medium text-amber-700 hover:underline"
+                  >
+                    {showAllPoses ? 'Xem dáng AI' : 'Chọn từ thư viện'}
+                  </button>
+                )}
               </div>
 
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-                {guide && !showAllPoses
-                  ? guide.poses.map((p, idx) => {
-                      const tpl = getPoseById(p.poseId);
-                      const active = selectedAiPoseIndex === idx && showOverlay;
-                      return (
-                        <button
-                          key={`${p.poseId}-${idx}`}
-                          type="button"
-                          onClick={() => handleSelectAiPose(p, idx)}
-                          className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12px] transition-all ${
-                            active
-                              ? 'border-amber-500 bg-amber-50 font-semibold text-amber-950'
-                              : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
-                          }`}
-                        >
-                          <span className="rounded bg-rose-500/15 px-1 text-[9px] font-bold text-rose-700">
-                            AI
-                          </span>
-                          <span>{p.poseTitle || tpl.name}</span>
-                        </button>
-                      );
-                    })
-                  : POSE_TEMPLATES.map((tpl) => {
-                      const active = selectedPoseId === tpl.id && showOverlay;
-                      return (
-                        <button
-                          key={tpl.id}
-                          type="button"
-                          onClick={() => handleSelectLibraryPose(tpl)}
-                          className={`shrink-0 rounded-xl border px-3 py-1.5 text-[12px] transition-all ${
-                            active
-                              ? 'border-amber-500 bg-amber-50 font-semibold text-amber-950'
-                              : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
-                          }`}
-                        >
-                          {tpl.name}
-                        </button>
-                      );
-                    })}
-              </div>
+              {guide && !showAllPoses ? (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
+                  {guide.poses.map((p, idx) => {
+                    const tpl = getPoseById(p.poseId);
+                    const active = selectedAiPoseIndex === idx && showOverlay;
+                    return (
+                      <button
+                        key={`${p.poseId}-${idx}`}
+                        type="button"
+                        onClick={() => handleSelectAiPose(p, idx)}
+                        className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[12px] transition-all ${
+                          active
+                            ? 'border-amber-500 bg-amber-50 font-semibold text-amber-950'
+                            : 'border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100'
+                        }`}
+                      >
+                        <span className="rounded bg-rose-500/15 px-1 text-[9px] font-bold text-rose-700">
+                          AI
+                        </span>
+                        <span>{p.poseTitle || tpl.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="relative">
+                  <select
+                    value={showOverlay ? selectedPoseId : ''}
+                    onChange={(e) => {
+                      const tpl = POSE_TEMPLATES.find((p) => p.id === e.target.value);
+                      if (tpl) handleSelectLibraryPose(tpl);
+                    }}
+                    className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-3 pr-8 text-[12.5px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
+                    aria-label="Chọn dáng mẫu từ thư viện"
+                  >
+                    <option value="" disabled>
+                      Chọn dáng mẫu miễn phí ({POSE_TEMPLATES.length} dáng)...
+                    </option>
+                    {sortedLibraryPoses.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        [{tpl.category}] {tpl.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    size={14}
+                    className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+                  />
+                </div>
+              )}
             </div>
 
-            {/* 2 Dropdown rõ ràng (Thiết bị & Đối tượng mẫu) + Ghi chú vị trí ngắn gọn */}
+            {/* 3 Bước tuần tự dạng Dropdown (1. Thiết bị -> 2. Đối tượng -> 3. Dáng chụp) + Ghi chú */}
             <div className="space-y-2">
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
                 <label className="block">
-                  <span className="mb-1 block text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Thiết bị chụp
+                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    1. Thiết bị
                   </span>
                   <div className="relative">
-                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">
-                      {deviceType === 'phone' ? <Smartphone size={14} /> : <Camera size={14} />}
+                    <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500 hidden sm:inline">
+                      {deviceType === 'phone' ? <Smartphone size={13} /> : <Camera size={13} />}
                     </span>
                     <select
                       value={deviceType}
                       onChange={(e) => setDeviceType(e.target.value as ShootingDevice)}
-                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-8 pr-7 text-[12.5px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
+                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-2.5 sm:pl-7 pr-6 text-[12px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
                       aria-label="Chọn thiết bị chụp"
                     >
                       <option value="phone">Điện thoại</option>
                       <option value="camera">Máy ảnh</option>
                     </select>
                     <ChevronDown
-                      size={14}
-                      className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+                      size={13}
+                      className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400"
                     />
                   </div>
                 </label>
 
                 <label className="block">
-                  <span className="mb-1 block text-[10.5px] font-semibold uppercase tracking-wide text-zinc-500">
-                    Đối tượng mẫu
+                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    2. Đối tượng
                   </span>
                   <div className="relative">
-                    <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-500">
-                      <Users size={14} />
+                    <span className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500 hidden sm:inline">
+                      <Users size={13} />
                     </span>
                     <select
                       value={modelGender}
                       onChange={(e) => setModelGender(e.target.value as ModelGender)}
-                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-8 pr-7 text-[12.5px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
+                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-2.5 sm:pl-7 pr-6 text-[12px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
                       aria-label="Chọn đối tượng mẫu"
                     >
                       <option value="female">Nữ</option>
                       <option value="male">Nam</option>
                       <option value="couple">Cặp đôi</option>
                       <option value="child">Trẻ em</option>
-                      <option value="elderly">Người cao tuổi</option>
+                      <option value="elderly">Cao tuổi</option>
                     </select>
                     <ChevronDown
-                      size={14}
-                      className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400"
+                      size={13}
+                      className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400"
+                    />
+                  </div>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-zinc-500">
+                    3. Dáng chụp
+                  </span>
+                  <div className="relative">
+                    <select
+                      value={poseIntent}
+                      onChange={(e) =>
+                        setPoseIntent(
+                          e.target.value as 'auto' | 'sitting' | 'standing' | 'leaning' | 'walking',
+                        )
+                      }
+                      className="h-9 w-full appearance-none rounded-xl border border-zinc-300 bg-white pl-2.5 pr-6 text-[12px] font-semibold text-zinc-800 shadow-2xs transition-colors hover:border-amber-400 focus:border-amber-500 focus:outline-none"
+                      aria-label="Chọn dáng chụp"
+                    >
+                      <option value="auto">Tự do</option>
+                      <option value="sitting">Ngồi</option>
+                      <option value="standing">Đứng</option>
+                      <option value="leaning">Tựa</option>
+                      <option value="walking">Bước đi</option>
+                    </select>
+                    <ChevronDown
+                      size={13}
+                      className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400"
                     />
                   </div>
                 </label>
               </div>
 
-              {/* Ghi chú vị trí / tư thế mong muốn (tùy chọn) + chip nhanh */}
-              <div className="flex items-center gap-1.5">
-                <div className="relative flex-1">
-                  <input
-                    type="text"
-                    value={userNote}
-                    maxLength={80}
-                    onChange={(e) => setUserNote(e.target.value)}
-                    placeholder={
-                      targetPoint
-                        ? 'Đã ghim 📍 trên ảnh · thêm ghi chú nếu muốn...'
-                        : 'Chạm ảnh chọn chỗ hoặc gõ ngắn (vd: ngồi ghế)...'
-                    }
-                    className="h-8 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-amber-400 focus:bg-white focus:outline-none"
-                  />
-                </div>
-                {(['Ngồi', 'Đứng', 'Tựa'] as const).map((chip) => {
-                  const active = userNote.toLowerCase().includes(chip.toLowerCase());
-                  return (
-                    <button
-                      key={chip}
-                      type="button"
-                      onClick={() =>
-                        setUserNote((prev) =>
-                          active
-                            ? prev.replace(new RegExp(`\\b${chip}\\b`, 'i'), '').trim()
-                            : prev.trim()
-                            ? `${chip}, ${prev.trim()}`
-                            : chip,
-                        )
-                      }
-                      className={`h-8 shrink-0 rounded-xl border px-2.5 text-[11.5px] font-medium transition-colors ${
-                        active
-                          ? 'border-amber-400 bg-amber-50 text-amber-900 font-semibold'
-                          : 'border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-50'
-                      }`}
-                    >
-                      {chip}
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Ghi chú thêm (tùy chọn) */}
+              <input
+                type="text"
+                value={userNote}
+                maxLength={80}
+                onChange={(e) => setUserNote(e.target.value)}
+                placeholder={
+                  targetPoint
+                    ? 'Đã ghim 📍 trên ảnh · ghi chú thêm nếu muốn (vd: cầm ly cafe)...'
+                    : 'Chạm lên ảnh chọn vị trí 📍 hoặc ghi chú ngắn (tùy chọn)...'
+                }
+                className="h-8 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-2.5 text-[12px] text-zinc-800 placeholder:text-zinc-400 focus:border-amber-400 focus:bg-white focus:outline-none"
+              />
             </div>
 
-            {/* Nhắc tạo lại tư thế khi đổi đối tượng mẫu */}
-            {guide && analyzedGender && analyzedGender !== modelGender && (
-              <button
-                type="button"
-                onClick={handleAnalyze}
-                disabled={isAnalyzing}
-                className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-[12px] font-semibold text-amber-950 hover:bg-amber-100 transition-colors"
-              >
-                <RefreshCw size={13} className={isAnalyzing ? 'animate-spin' : ''} />
-                <span>
-                  Đã đổi sang{' '}
-                  {modelGender === 'male'
-                    ? 'Nam'
-                    : modelGender === 'couple'
-                    ? 'Cặp đôi'
-                    : modelGender === 'child'
-                    ? 'Trẻ em'
-                    : modelGender === 'elderly'
-                    ? 'Người cao tuổi'
-                    : 'Nữ'}{' '}
-                  — Bấm để tạo lại tư thế phù hợp
-                </span>
-              </button>
-            )}
+            {/* Nhắc tạo lại tư thế khi đổi đối tượng mẫu hoặc vừa ghim vị trí mới trên ảnh */}
+            {guide &&
+              ((analyzedGender && analyzedGender !== modelGender) ||
+                (targetPoint &&
+                  (!analyzedTargetPoint ||
+                    Math.hypot(
+                      targetPoint.xPercent - analyzedTargetPoint.xPercent,
+                      targetPoint.yPercent - analyzedTargetPoint.yPercent,
+                    ) > 6))) && (
+                <button
+                  type="button"
+                  onClick={handleAnalyze}
+                  disabled={isAnalyzing}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-[12px] font-semibold text-amber-950 hover:bg-amber-100 transition-colors"
+                >
+                  <RefreshCw size={13} className={isAnalyzing ? 'animate-spin' : ''} />
+                  <span>
+                    {analyzedGender && analyzedGender !== modelGender
+                      ? `Đã đổi sang ${
+                          modelGender === 'male'
+                            ? 'Nam'
+                            : modelGender === 'couple'
+                            ? 'Cặp đôi'
+                            : modelGender === 'child'
+                            ? 'Trẻ em'
+                            : modelGender === 'elderly'
+                            ? 'Người cao tuổi'
+                            : 'Nữ'
+                        } — Bấm để tạo lại tư thế phù hợp`
+                      : '📍 Đã chọn vị trí chụp mới — Bấm để AI tạo lại dáng tại điểm này'}
+                  </span>
+                </button>
+              )}
 
             {/* Nút AI phân tích góc & thông số + Tùy chọn ảnh mẫu */}
             <div className="flex items-center gap-2">
@@ -1105,14 +918,6 @@ export default function ShootingCoachTab({
                 </button>
               )}
             </div>
-
-            {/* Trạng thái MediaPipe đang tách dáng từ Ảnh mẫu */}
-            {isDetectingRefPose && (
-              <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11.5px] font-medium text-amber-900">
-                <Loader2 size={13} className="animate-spin text-amber-600" />
-                <span>Đang tách tư thế từ Ảnh mẫu trên máy bạn...</span>
-              </div>
-            )}
 
             {/* Hiển thị EXIF hiện tại (nếu đọc được) */}
             {sceneExif && (
