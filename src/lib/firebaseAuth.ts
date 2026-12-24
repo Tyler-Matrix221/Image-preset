@@ -46,7 +46,19 @@ export function subscribeAuth(callback: (user: AuthUser | null) => void): () => 
 }
 
 export async function signInWithGoogle(): Promise<AuthUser> {
-  const result = await signInWithPopup(auth, googleProvider);
+  let result;
+  try {
+    result = await signInWithPopup(auth, googleProvider);
+  } catch (error) {
+    const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : '';
+    if (code === 'auth/unauthorized-domain') {
+      const hostname = typeof window !== 'undefined' ? window.location.hostname : '(không xác định)';
+      throw new Error(
+        `Firebase chưa cho phép tên miền "${hostname}". Thêm tên miền này trong Firebase Console → Authentication → Settings → Authorized domains, rồi tải lại ứng dụng.`,
+      );
+    }
+    throw error;
+  }
   const mapped = toAuthUser(result.user);
   if (!mapped) {
     throw new Error('Không lấy được thông tin tài khoản Google.');

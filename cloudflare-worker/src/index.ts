@@ -17,6 +17,7 @@ export interface Env {
 interface VerifiedFirebaseUser {
   uid: string;
   email?: string;
+  emailVerified?: boolean;
 }
 
 const JWKS_URL =
@@ -104,10 +105,20 @@ async function verifyFirebaseToken(
     return {
       uid: payload.sub,
       email: typeof payload.email === 'string' ? payload.email : undefined,
+      emailVerified: payload.email_verified === true,
     };
   } catch {
     return null;
   }
+}
+
+const UNLIMITED_ADMIN_EMAILS = new Set(['matrixmax221@gmail.com']);
+
+function isUnlimitedAdmin(user: VerifiedFirebaseUser | null): boolean {
+  return Boolean(
+    user?.email && user.emailVerified &&
+    UNLIMITED_ADMIN_EMAILS.has(user.email.trim().toLowerCase()),
+  );
 }
 
 const ALLOWED_MODELS = new Set([
@@ -133,8 +144,8 @@ function getCorsHeaders(request: Request, env: Env): Record<string, string> {
   return {
     'Access-Control-Allow-Origin': allowOrigin,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-    'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-AI-Workflow-ID',
+    'Access-Control-Expose-Headers': 'X-RateLimit-Limit, X-RateLimit-Remaining, X-RateLimit-Unlimited',
     Vary: 'Origin',
   };
 }
@@ -190,7 +201,9 @@ export default {
       const configuredLimit = Number(env.AUTH_DAILY_LIMIT || 15);
       const limit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? configuredLimit : 15;
       const quota = env.OBJECT_REMOVAL_QUOTA.get(env.OBJECT_REMOVAL_QUOTA.idFromName(verifiedUser.uid));
-      return handleMaskedImageEdit(request, apiKey, () => quota.fetch('https://quota.internal/reserve', {
+      return handleMaskedImageEdit(request, apiKey, () => isUnlimitedAdmin(verifiedUser)
+        ? Promise.resolve(new Response(null, { status: 204 }))
+        : quota.fetch('https://quota.internal/reserve', {
         method: 'POST',
         body: JSON.stringify({ limit }),
       }), cors, geminiRestore ? 'gemini-restore' : subjectRestore ? 'openai-restore' : faceRetouch ? 'face' : 'objects');
@@ -198,33 +211,46 @@ export default {
 
     const guestLimit = Math.max(1, Number(env.DAILY_LIMIT || 5));
     const authLimit = Math.max(1, Number(env.AUTH_DAILY_LIMIT || 15));
+    const unlimitedAdmin = isUnlimitedAdmin(verifiedUser);
     const limit = verifiedUser ? authLimit : guestLimit;
     const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
     const quotaKey = verifiedUser
       ? `quota:uid:${verifiedUser.uid}:${getVnDateKey()}`
       : `quota:${clientIp}:${getVnDateKey()}`;
+    const requestedWorkflowId = request.headers.get('X-AI-Workflow-ID') || '';
+    const workflowId = /^[0-9a-f-]{36}$/i.test(requestedWorkflowId) ? requestedWorkflowId : '';
+    const workflowKey = workflowId ? `workflow:${quotaKey}:${workflowId}` : '';
+    const workflowAttemptsKey = workflowKey ? `${workflowKey}:attempts` : '';
+    const workflowAlreadyCounted = Boolean(
+      !unlimitedAdmin && workflowKey && env.RATE_LIMIT_KV && await env.RATE_LIMIT_KV.get(workflowKey),
+    );
+    const workflowAttempts = workflowAttemptsKey && env.RATE_LIMIT_KV
+      ? Number((await env.RATE_LIMIT_KV.get(workflowAttemptsKey)) || '0')
+      : 0;
 
-    const currentUsed = env.RATE_LIMIT_KV
+    const currentUsed = !unlimitedAdmin && env.RATE_LIMIT_KV
       ? Number((await env.RATE_LIMIT_KV.get(quotaKey)) || '0')
       : 0;
 
     // Cho phép kiểm tra số lượt còn lại trong ngày
     if (request.method === 'GET' && url.pathname === '/quota') {
-      const remaining = Math.max(0, limit - currentUsed);
+      const remaining = unlimitedAdmin ? null : Math.max(0, limit - currentUsed);
       return new Response(
         JSON.stringify({
           limit,
           used: currentUsed,
           remaining,
           authenticated: Boolean(verifiedUser),
+          unlimited: unlimitedAdmin,
         }),
         {
           status: 200,
           headers: {
             ...cors,
             'Content-Type': 'application/json',
-            'X-RateLimit-Limit': String(limit),
-            'X-RateLimit-Remaining': String(remaining),
+            'X-RateLimit-Limit': unlimitedAdmin ? '0' : String(limit),
+            'X-RateLimit-Remaining': unlimitedAdmin ? '0' : String(remaining),
+            'X-RateLimit-Unlimited': String(unlimitedAdmin),
           },
         },
       );
@@ -238,7 +264,7 @@ export default {
     }
 
     // Kiểm tra giới hạn lượt dùng miễn phí trong ngày
-    if (currentUsed >= limit) {
+    if (!unlimitedAdmin && !workflowAlreadyCounted && currentUsed >= limit) {
       const limitMsg = verifiedUser
         ? `Tài khoản của bạn đã dùng hết ${limit} lượt AI miễn phí hôm nay. Hãy quay lại vào ngày mai hoặc nhập Gemini API Key cá nhân trong Cài đặt!`
         : `Bạn đã dùng hết ${limit} lượt dùng thử hôm nay. Đăng nhập Google để nhận ${authLimit} lượt/ngày, hoặc nhập Gemini API Key cá nhân!`;
@@ -261,7 +287,18 @@ export default {
       );
     }
 
-    // Route riêng tạo ảnh người thật minh họa tư thế qua api.xah.io (gpt-image-1.5)
+    // One click currently needs four analysis calls and one image call; cap retries/replays too.
+    if (workflowId && !unlimitedAdmin && workflowAttempts >= 6) {
+      return new Response(JSON.stringify({ error: 'Quy trình này đã gửi quá nhiều bước AI. Hãy bắt đầu lượt phân tích mới.' }), {
+        status: 429,
+        headers: { ...cors, 'Content-Type': 'application/json' },
+      });
+    }
+    if (workflowId && !unlimitedAdmin && env.RATE_LIMIT_KV) {
+      await env.RATE_LIMIT_KV.put(workflowAttemptsKey, String(workflowAttempts + 1), { expirationTtl: 86400 });
+    }
+
+    // Tạo ảnh minh họa qua XAH Nano Banana Pro; key chỉ nằm phía Worker.
     if (url.pathname === '/image-gen') {
       if (!env.XAH_API_KEY) {
         return new Response(
@@ -288,8 +325,8 @@ export default {
         });
       }
 
-      const allowedSizes = new Set(['1024x1024', '1024x1536', '1536x1024']);
-      const size = imgBody.size && allowedSizes.has(imgBody.size) ? imgBody.size : '1024x1024';
+      // Kích thước được xác nhận trong mẫu API của nhà cung cấp.
+      const size = '1024x1024';
 
       const xahRes = await fetch('https://api.xah.io/v1/images/generations', {
         method: 'POST',
@@ -298,7 +335,7 @@ export default {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          model: 'daongocson12022004/gpt-image-1.5',
+          model: 'wowztools/nano-banana-pro',
           prompt,
           n: 1,
           size,
@@ -307,9 +344,12 @@ export default {
 
       const xahText = await xahRes.text();
       let nextUsed = currentUsed;
-      if (xahRes.ok && env.RATE_LIMIT_KV) {
+      if (xahRes.ok && env.RATE_LIMIT_KV && !unlimitedAdmin && !workflowAlreadyCounted) {
         nextUsed = currentUsed + 1;
         await env.RATE_LIMIT_KV.put(quotaKey, String(nextUsed), { expirationTtl: 86400 });
+        if (workflowKey) {
+          await env.RATE_LIMIT_KV.put(workflowKey, '1', { expirationTtl: 86400 });
+        }
       }
 
       return new Response(xahText, {
@@ -319,15 +359,19 @@ export default {
           'Content-Type': 'application/json',
           'X-RateLimit-Limit': String(limit),
           'X-RateLimit-Remaining': String(Math.max(0, limit - nextUsed)),
+          'X-RateLimit-Unlimited': String(unlimitedAdmin),
         },
       });
     }
 
     async function analysisResponse(response: Response) {
       let nextUsed = currentUsed;
-      if (response.ok && env.RATE_LIMIT_KV) {
+      if (response.ok && env.RATE_LIMIT_KV && !unlimitedAdmin && !workflowAlreadyCounted) {
         nextUsed++;
         await env.RATE_LIMIT_KV.put(quotaKey, String(nextUsed), { expirationTtl: 86400 });
+        if (workflowKey) {
+          await env.RATE_LIMIT_KV.put(workflowKey, '1', { expirationTtl: 86400 });
+        }
       }
       return new Response(response.body, {
         status: response.status,
@@ -336,6 +380,7 @@ export default {
           'Content-Type': 'application/json',
           'X-RateLimit-Limit': String(limit),
           'X-RateLimit-Remaining': String(Math.max(0, limit - nextUsed)),
+          'X-RateLimit-Unlimited': String(unlimitedAdmin),
         },
       });
     }

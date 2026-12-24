@@ -24,7 +24,8 @@ import PresetStrip from '@/components/PresetStrip';
 import UploadZone from '@/components/UploadZone';
 import SettingsModal from '@/components/SettingsModal';
 import AiSuggestionPanel from '@/components/AiSuggestionPanel';
-import ClonePresetModal from '@/components/ClonePresetModal';
+import ReferencePhotoEditModal, { type ReferenceEditDraft } from '@/components/ReferencePhotoEditModal';
+import { retouchSkin } from '@/lib/skinRetouch';
 import ExportModal from '@/components/ExportModal';
 import ShootingCoachTab from '@/components/ShootingCoachTab';
 import {
@@ -54,9 +55,10 @@ import {
   getStoredApiKey,
   hasAiAccess,
   hasDemoProxy,
-  matchColorsBetweenImages,
+  requestReferencePhotoEdit,
   requestAiColorSuggestion,
   type DemoQuota,
+  type ReferencePhotoEditResult,
 } from '@/lib/geminiApi';
 import {
   signInWithGoogle,
@@ -78,6 +80,12 @@ interface HistoryEntry {
 interface EditHistory {
   entries: HistoryEntry[];
   index: number;
+}
+
+interface ColorState {
+  splitTone: SplitTone | null;
+  intensity: number;
+  activePresetId: string | null;
 }
 
 export default function App() {
@@ -124,6 +132,7 @@ export default function App() {
     index: 0,
   }));
   const historyRef = useRef(history);
+  const matchColorHistoryRef = useRef(new WeakMap<HistoryEntry, ColorState>());
   const historyTimerRef = useRef<number | null>(null);
   const pendingParamsRef = useRef<EditParams | null>(null);
   const { patches, sunlight } = history.entries[history.index];
@@ -133,10 +142,10 @@ export default function App() {
     setHistory(next);
   }, []);
 
-  const appendHistory = useCallback((next: HistoryEntry, previous?: HistoryEntry) => {
+  const appendHistory = useCallback((next: HistoryEntry, previous?: HistoryEntry, force = false) => {
     const { entries, index } = historyRef.current;
     const last = entries[index];
-    if (last.patches === next.patches && last.sunlight === next.sunlight && paramsEqual(last.params, next.params)) return;
+    if (!force && last.patches === next.patches && last.sunlight === next.sunlight && paramsEqual(last.params, next.params)) return;
     const prefix = entries.slice(0, index + 1);
     if (previous) prefix[index] = previous;
     const updated = [...prefix, next].slice(-30);
@@ -177,6 +186,12 @@ export default function App() {
     const to = current.entries[index];
     updateHistory({ ...current, index });
     if (!paramsEqual(from.params, to.params)) setPanel(to.params);
+    const colorState = matchColorHistoryRef.current.get(to);
+    if (colorState) {
+      setSplitTone(colorState.splitTone);
+      setIntensity(colorState.intensity);
+      setActivePresetId(colorState.activePresetId);
+    }
   }, [flushPendingHistory, updateHistory]);
 
   function commitPhotoEdit(update: (entry: HistoryEntry) => HistoryEntry) {
@@ -205,7 +220,8 @@ export default function App() {
 
   // Cài đặt API key, Tài khoản & Trạng thái gọi AI
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [cloneModalOpen, setCloneModalOpen] = useState(false);
+  const [matchModalOpen, setMatchModalOpen] = useState(false);
+  const [referenceEditReport, setReferenceEditReport] = useState<(ReferencePhotoEditResult & { presetId: string }) | null>(null);
   const [hasApiKey, setHasApiKey] = useState(() => Boolean(getStoredApiKey()));
   const [demoQuota, setDemoQuota] = useState<DemoQuota | null>(() => getDemoQuota());
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
@@ -360,6 +376,8 @@ export default function App() {
 
   const handleFile = useCallback(async (file: File) => {
     const requestId = ++photoRequestRef.current;
+    setMatchModalOpen(false);
+    setReferenceEditReport(null);
     aiPhotoRequestRef.current?.abort();
     aiPhotoRequestRef.current = null;
     setAiPhotoEdit(null);
@@ -473,75 +491,86 @@ export default function App() {
     [],
   );
 
-  const handleAiMatchColor = useCallback(
-    async (refImg: HTMLImageElement) => {
+  const prepareReferenceEdit = useCallback(
+    async (refImg: HTMLImageElement, presetName: string, signal: AbortSignal): Promise<ReferenceEditDraft | null> => {
       const img = fullImageRef.current;
-      if (!img) return;
-
+      if (!img || !editedPreview || isAiLoading) return null;
+      const requestId = photoRequestRef.current;
+      flushPendingHistory();
+      const snapshot = historyRef.current;
+      const source = editedPreview;
       const key = getStoredApiKey();
       if (!key && !hasAiAccess()) {
-        setError('Vui lòng vào Cài đặt để nhập Gemini API key trước khi sử dụng.');
+        setError('Vui lòng nhập Gemini API key trong Cài đặt.');
         setSettingsOpen(true);
-        return;
+        return null;
       }
-
       setIsAiLoading(true);
       setError(null);
-
       try {
-        const suggestedParams = await matchColorsBetweenImages({
-          targetImage: img,
-          referenceImage: refImg,
-          apiKey: key,
-        });
+        signal.throwIfAborted();
+        const result = await requestReferencePhotoEdit({ targetImage: source, referenceImage: refImg, apiKey: key });
         setDemoQuota(getDemoQuota());
-
-        const matchPreset: Preset = {
-          id: `ai-match-${Date.now()}`,
-          name: 'Khớp màu AI',
-          params: suggestedParams,
+        signal.throwIfAborted();
+        const skin = await retouchSkin(source, result.skinRetouch, signal);
+        const combined = document.createElement('canvas');
+        combined.width = source.width; combined.height = source.height;
+        const ctx = combined.getContext('2d');
+        if (!ctx) throw new Error('Không tạo được bản xem trước.');
+        ctx.drawImage(source, 0, 0);
+        if (skin.applied) ctx.drawImage(skin.pixels, 0, 0);
+        const render = (input: HTMLCanvasElement, original: boolean) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = source.width; canvas.height = source.height;
+          const engine = new ImageEngine(canvas, input);
+          try {
+            if (original) renderEditedPhoto(engine, sunlight);
+            else engine.render(result.params, 1, null, null, sunlight);
+            return canvas.toDataURL('image/jpeg', 0.93);
+          } finally { engine.dispose(); }
         };
-
-        setPresets((prev) => {
-          const existingIdx = prev.findIndex((p) => p.name === 'Khớp màu AI');
-          if (existingIdx >= 0) {
-            const updated = [...prev];
-            updated[existingIdx] = matchPreset;
-            return updated;
-          }
-          return [...prev, matchPreset];
-        });
-
-        setPanel(matchPreset.params);
-        setSplitTone(null);
-        setActivePresetId(matchPreset.id);
-        setIntensity(1);
+        const before = render(source, true);
+        const after = render(combined, false);
+        const mask = document.createElement('canvas');
+        mask.width = source.width; mask.height = source.height;
+        const maskCtx = mask.getContext('2d')!;
+        maskCtx.fillStyle = '#06b6d4'; maskCtx.fillRect(0, 0, mask.width, mask.height);
+        maskCtx.globalCompositeOperation = 'destination-in'; maskCtx.drawImage(skin.mask, 0, 0);
+        const patch: RemovalPatch = { x: 0, y: 0, width: img.naturalWidth, height: img.naturalHeight, pixels: skin.pixels };
+        signal.throwIfAborted();
+        if (requestId !== photoRequestRef.current) return null;
+        return {
+          before, after, mask: mask.toDataURL('image/png'), skinApplied: skin.applied,
+          summary: result.summary,
+          apply: () => {
+            if (requestId !== photoRequestRef.current || historyRef.current !== snapshot || signal.aborted) {
+              setError('Ảnh đã thay đổi. Hãy phân tích lại trước khi áp dụng.');
+              return false;
+            }
+            const preset: Preset = { id: 'ai-match-' + Date.now(), name: presetName, params: result.params };
+            flushPendingHistory();
+            const current = historyRef.current;
+            const previous = { ...current.entries[current.index], params: panel };
+            const next = { ...previous, params: result.params, patches: skin.applied ? [...previous.patches, patch] : previous.patches };
+            matchColorHistoryRef.current.set(previous, { splitTone, intensity, activePresetId });
+            matchColorHistoryRef.current.set(next, { splitTone: null, intensity: 1, activePresetId: preset.id });
+            appendHistory(next, previous, true);
+            setReferenceEditReport({ ...result, presetId: preset.id });
+            setPresets((prev) => [...prev, preset]);
+            setPanel(result.params); setSplitTone(null); setActivePresetId(preset.id); setIntensity(1);
+            return true;
+          },
+        };
       } catch (err) {
+        if (signal.aborted || requestId !== photoRequestRef.current) return null;
         setDemoQuota(getDemoQuota());
-        if (err instanceof DemoLimitReachedError) {
-          setLimitNotice(err.message);
-          setSettingsOpen(true);
-          return;
-        }
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Đã xảy ra lỗi khi so sánh và khớp màu bằng AI.',
-        );
-      } finally {
-        setIsAiLoading(false);
-      }
+        if (err instanceof DemoLimitReachedError) { setLimitNotice(err.message); setSettingsOpen(true); }
+        else setError(err instanceof Error ? err.message : 'AI chưa thể xử lý ảnh.');
+        return null;
+      } finally { setIsAiLoading(false); }
     },
-    [],
+    [isAiLoading, editedPreview, panel, splitTone, intensity, activePresetId, sunlight, renderEditedPhoto, flushPendingHistory, appendHistory],
   );
-
-  const handlePresetCreatedFromClone = useCallback((newPreset: Preset) => {
-    setPresets((prev) => [...prev, newPreset]);
-    setPanel(newPreset.params);
-    setSplitTone(null);
-    setActivePresetId(newPreset.id);
-    setIntensity(1);
-  }, []);
 
   const handleParamChange = useCallback(
     (key: keyof EditParams, value: number) => {
@@ -811,6 +840,17 @@ export default function App() {
               intensityDisabled={isIntensityDisabled}
             />
 
+            {referenceEditReport && activePresetId === referenceEditReport.presetId && paramsEqual(panel, referenceEditReport.params) && (
+              <details className="mx-4 mb-2 rounded-xl bg-emerald-50 px-3 py-2 text-[12px] text-emerald-950">
+                <summary className="cursor-pointer font-semibold">Đã chỉnh ảnh theo mẫu · Xem nhận xét của AI</summary>
+                <div className="mt-2 max-h-28 space-y-1 overflow-y-auto leading-relaxed">
+                  <p><strong>Ảnh mẫu:</strong> {referenceEditReport.referenceStyle}</p>
+                  <p><strong>Ảnh của bạn trước khi chỉnh:</strong> {referenceEditReport.targetAssessment}</p>
+                  <p><strong>Điều chỉnh AI đề xuất:</strong> {referenceEditReport.summary}</p>
+                </div>
+              </details>
+            )}
+
             {/* Thanh 3 Tab hành động gọn cho mobile: Preset | AI Màu | Tinh chỉnh */}
             <div className="mx-4 mb-2 flex rounded-xl bg-zinc-100 p-0.5 text-[12px] font-medium">
               <button
@@ -865,7 +905,8 @@ export default function App() {
                       pushHistory(id ? applyPresetGuards(p, id) : clampParams(p), true);
                     }}
                     onImportPreset={handleImportPreset}
-                    onOpenCloneModal={() => setCloneModalOpen(true)}
+                    onOpenMatchModal={() => setMatchModalOpen(true)}
+                    matchDisabled={isAiLoading}
                     onSavePreset={handleSavePreset}
                     onDeletePreset={handleDeletePreset}
                     onError={setError}
@@ -877,7 +918,7 @@ export default function App() {
                 <div className="px-4 pt-1">
                   <AiSuggestionPanel
                     onGenerate={handleAiGenerate}
-                    onMatchColor={handleAiMatchColor}
+                    onOpenMatchModal={() => setMatchModalOpen(true)}
                     isLoading={isAiLoading}
                     hasApiKey={hasApiKey}
                     demoQuota={demoQuota}
@@ -969,29 +1010,16 @@ export default function App() {
         limitNotice={limitNotice}
       />
 
-      {/* Modal Hút màu từ ảnh mẫu bằng AI */}
-      <ClonePresetModal
-        isOpen={cloneModalOpen}
-        onClose={() => setCloneModalOpen(false)}
-        onPresetCreated={(preset) => {
-          setDemoQuota(getDemoQuota());
-          handlePresetCreatedFromClone(preset);
-        }}
-        onError={setError}
-        hasApiKey={hasApiKey}
-        onOpenSettings={() => {
-          setLimitNotice(null);
-          setSettingsOpen(true);
-        }}
-        onDemoLimitReached={(msg) => {
-          setDemoQuota(getDemoQuota());
-          setLimitNotice(msg);
-          setSettingsOpen(true);
-        }}
-      />
+      {matchModalOpen && ready && originalPreviewUrl && (
+        <ReferencePhotoEditModal
+          targetPreview={originalPreviewUrl}
+          onClose={() => setMatchModalOpen(false)}
+          onPrepare={prepareReferenceEdit}
+        />
+      )}
 
       {(ready || activeMode === 'shoot') && error && (
-        <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-full border border-red-300 bg-red-100/90 px-4 py-2 text-[13px] font-medium text-red-700 shadow-lg backdrop-blur">
+        <div className="fixed bottom-4 left-1/2 z-[70] -translate-x-1/2 rounded-full border border-red-300 bg-red-100/90 px-4 py-2 text-[13px] font-medium text-red-700 shadow-lg backdrop-blur">
           {error}
         </div>
       )}

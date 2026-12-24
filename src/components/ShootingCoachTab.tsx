@@ -22,6 +22,8 @@ import {
 import { readBasicExif, type PhotoExif } from '@/lib/exifReader';
 import {
   analyzeShootingScene,
+  generatePosePreviewImage,
+  hasImageGenerationAccess,
   DemoLimitReachedError,
   getDemoQuota,
   hasAiAccess,
@@ -64,6 +66,9 @@ export default function ShootingCoachTab({
   const [analyzedGender, setAnalyzedGender] = useState<ModelGender | null>(null);
   const [guide, setGuide] = useState<ShootingGuideResult | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isGeneratingImage, setIsGeneratingImage] = useState(false);
+  const [generatedPreview, setGeneratedPreview] = useState<{ context: string; url: string } | null>(null);
+  const generationContextRef = useRef('');
 
   // Ảnh mẫu đã crop & cân thẳng theo gợi ý AI
   const [croppedUrl, setCroppedUrl] = useState<string | null>(null);
@@ -175,6 +180,7 @@ export default function ShootingCoachTab({
     }
 
     setIsAnalyzing(true);
+    const workflowId = hasDemoProxy() ? crypto.randomUUID() : undefined;
     try {
       const sceneImg = await loadImage(sceneFile);
       let refImg: HTMLImageElement | null = null;
@@ -212,6 +218,7 @@ export default function ShootingCoachTab({
         targetPoint,
         userNote: combinedNote,
         previousPoseTitles,
+        workflowId,
       });
 
       onQuotaUpdated(getDemoQuota());
@@ -266,6 +273,11 @@ export default function ShootingCoachTab({
         const first = result.poses[0];
         setSelectedPoseId(first.poseId);
         setSelectedAiPoseIndex(0);
+        setShowOverlay(true);
+        const imageCreated = await handleGenerateImage(sceneImg, first.tip, result.sceneVisualPrompt, workflowId);
+        if (!imageCreated && hasImageGenerationAccess()) {
+          onError('Đã có gợi ý dáng và thông số. Ảnh minh họa chưa tạo được; bạn có thể xem gợi ý và thử lại sau.');
+        }
       }
     } catch (err) {
       onQuotaUpdated(getDemoQuota());
@@ -320,7 +332,41 @@ export default function ShootingCoachTab({
       ? guide.poses[selectedAiPoseIndex] || guide.poses.find((p) => p.poseId === selectedPoseId)
       : undefined;
   const activeTipText = activeAiPose?.tip || activeTemplate.defaultTip;
-  const activeRefPhotoUrl = refUrl || null;
+  const generationContext = JSON.stringify([sceneUrl, modelGender, activeTipText, guide?.sceneVisualPrompt]);
+  generationContextRef.current = generationContext;
+  const generatedUrl = generatedPreview?.context === generationContext ? generatedPreview.url : null;
+  const activeRefPhotoUrl = generatedUrl || refUrl || null;
+
+  const handleGenerateImage = async (
+    sceneImage: HTMLImageElement,
+    tip: string,
+    scenePrompt?: string,
+    workflowId?: string,
+  ) => {
+    if (isGeneratingImage || !hasImageGenerationAccess()) return false;
+    const context = JSON.stringify([sceneUrl, modelGender, tip, scenePrompt]);
+    setIsGeneratingImage(true);
+    try {
+      const url = await generatePosePreviewImage({
+        sceneImage,
+        sceneVisualPrompt: scenePrompt,
+        tip,
+        modelGender,
+        workflowId,
+      });
+      if (generationContextRef.current === context) {
+        setGeneratedPreview({ context, url });
+        setZoomedRefOpen(true);
+      }
+      if (hasDemoProxy()) onQuotaUpdated(await getDemoQuota());
+      return true;
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Không thể tạo ảnh minh họa.');
+      return false;
+    } finally {
+      setIsGeneratingImage(false);
+    }
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -565,7 +611,7 @@ export default function ShootingCoachTab({
             </div>
 
             {/* Thẻ ảnh người thật minh họa ở góc trái (PiP) — bấm để phóng to */}
-            {(showOverlay || refUrl) && activeRefPhotoUrl && (
+            {(showOverlay || refUrl || generatedUrl) && activeRefPhotoUrl && (
               <button
                 type="button"
                 onClick={() => setZoomedRefOpen(true)}
@@ -579,7 +625,7 @@ export default function ShootingCoachTab({
                 />
                 <span className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-0.5 bg-zinc-950/75 py-0.5 text-[9.5px] font-semibold text-white backdrop-blur-xs">
                   <ZoomIn size={10} />
-                  <span>{refUrl ? 'Ảnh mẫu' : 'Mẫu thật'}</span>
+                  <span>{generatedUrl ? 'Ảnh AI' : 'Ảnh mẫu'}</span>
                 </span>
               </button>
             )}
@@ -873,13 +919,13 @@ export default function ShootingCoachTab({
               <button
                 type="button"
                 onClick={handleAnalyze}
-                disabled={isAnalyzing}
+                disabled={isAnalyzing || isGeneratingImage}
                 className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 text-[13px] font-bold text-zinc-950 shadow-xs hover:bg-amber-300 active:scale-[0.98] disabled:opacity-50 transition-all"
               >
                 {isAnalyzing ? (
                   <>
                     <Loader2 size={15} className="animate-spin" />
-                    <span>AI đang phân tích...</span>
+                    <span>{isGeneratingImage ? 'Đang tạo ảnh minh họa…' : 'AI đang phân tích cảnh, dáng và thông số...'}</span>
                   </>
                 ) : (
                   <>
@@ -887,7 +933,7 @@ export default function ShootingCoachTab({
                     <span>
                       AI Phân tích góc & Thông số
                       {!hasApiKey && hasDemoProxy() && demoQuota
-                        ? ` (${demoQuota.remaining}/${demoQuota.limit})`
+                        ? demoQuota.unlimited ? ' (Không giới hạn)' : ` (${demoQuota.remaining}/${demoQuota.limit})`
                         : ''}
                     </span>
                   </>
@@ -1054,7 +1100,7 @@ export default function ShootingCoachTab({
             />
             <div className="p-3.5 text-center text-[13px] text-white/95">
               <p className="font-semibold text-amber-300 mb-1">
-                {refUrl ? 'Ảnh mẫu bạn đã chọn' : `Mẫu minh họa: ${activeTemplate.name}`}
+                {generatedUrl ? `Ảnh AI minh họa: ${activeTemplate.name}` : 'Ảnh mẫu bạn đã chọn'}
               </p>
               <p className="text-[12px] leading-relaxed text-zinc-300">{activeTipText}</p>
             </div>

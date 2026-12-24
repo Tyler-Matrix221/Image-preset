@@ -1,5 +1,21 @@
 # Cloudflare Worker Proxy cho Studio Màu
 
+## Tạo ảnh minh họa với XAH / Nano Banana Pro
+
+Trong tab Góc chụp, tải ảnh bối cảnh, chọn dáng và bấm **Tạo ảnh minh họa AI cho dáng đã chọn**. Ảnh được tạo từ mô tả dáng và mô tả bối cảnh (nếu đã phân tích AI); đây là ảnh minh họa, không phải chỉnh trực tiếp ảnh gốc. Mỗi lần bấm gọi API XAH và có thể trừ số dư của key.
+
+Chạy local trên Windows không cần đăng nhập Cloudflare:
+
+1. Lưu `XAH_API_KEY=<key>` trong `cloudflare-worker/.dev.vars` (chỉ giá trị key, không có tiền tố `Bearer`).
+2. Thêm `VITE_IMAGE_PROXY_URL=/api` vào `.env.local` ở thư mục gốc.
+3. Chạy `npm run dev -- --host 127.0.0.1 --port 5173 --strictPort` từ thư mục gốc.
+
+Vite đọc key ở phía máy chủ và gọi `https://api.xah.io/v1/images/generations` với model `wowztools/nano-banana-pro`, kích thước `1024x1024`. Endpoint local chỉ hoạt động khi chạy Vite dev; không có trong bản build tĩnh. Các tệp chứa key được Git bỏ qua và bị chặn truy cập qua Vite.
+
+Để dùng bản online, chạy `npx wrangler login`, `npx wrangler secret put XAH_API_KEY` rồi `npx wrangler deploy` trong thư mục `cloudflare-worker`. Frontend dùng Worker tại `VITE_DEMO_PROXY_URL` khi không đặt `VITE_IMAGE_PROXY_URL`. Không dùng giá trị `/api` khi build để đưa lên GitHub Pages.
+
+Key XAH chỉ dùng cho tạo ảnh minh họa. Các route phân tích Gemini, làm nét và OpenAI tiếp tục dùng key riêng của chúng.
+
 Proxy siêu nhẹ (miễn phí 100.000 request/ngày trên Cloudflare Workers) giúp:
 1. Giấu `GEMINI_API_KEY` demo an toàn trên server Cloudflare (không lộ ra trình duyệt/GitHub).
 2. Giới hạn số lượt AI miễn phí mỗi ngày (mặc định `5 lượt/ngày/IP`, reset lúc 00:00 giờ VN).

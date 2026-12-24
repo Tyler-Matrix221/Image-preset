@@ -16,8 +16,7 @@
 
 ### 2. Trợ lý AI chỉnh màu (Gemini Flash)
 - **Hot Trend TikTok theo tuần:** Chọn nhanh các phong cách màu đang thịnh hành hoặc tự gõ mô tả màu bạn thích.
-- **Hút màu ảnh mẫu (AI):** Tải lên một bức ảnh đẹp bất kỳ (từ TikTok, Facebook, Pinterest...) để AI tạo thành **Preset mới** dùng cho các ảnh của bạn.
-- **Khớp màu ảnh mẫu (Color Match):** So sánh trực tiếp ảnh đang mở với ảnh tham chiếu để cân chỉnh tông màu tương đồng nhất.
+- **Chỉnh ảnh theo mẫu bằng AI:** AI đánh giá ánh sáng/màu sắc, nhận diện vùng da và vùng cần giữ chi tiết trên ảnh gốc. App làm mịn nhẹ theo vùng bằng bộ lọc giữ biên, giữ nguyên hình học và nền. Có bản xem trước Trước/Sau và lớp hiển thị vùng da trước khi áp dụng; Hoàn tác/Làm lại bao gồm cả làm mịn. Cường độ chỉ điều khiển ánh sáng/màu; preset lưu ánh sáng/màu, không lưu vùng da dành riêng cho ảnh này. Xử lý da ở độ phân giải xem trước (tối đa 2048px cạnh dài); cần kiểm tra nhận diện và chất lượng trước khi áp dụng. Dùng Gemini/OpenAI phân tích, không cần key XAH chỉnh ảnh hay deploy route mới.
 - **Dùng thử miễn phí:** Tặng sẵn **5 lượt AI miễn phí mỗi ngày**. Khi hết lượt, bạn có thể nhập **Google Gemini API Key cá nhân** (bấm ⚙️) để dùng không giới hạn hoặc quay lại vào ngày hôm sau.
 
 ### 3. Tinh chỉnh thủ công & Hoàn tác

@@ -13,7 +13,8 @@ interface PresetStripProps {
   params: EditParams;
   onSelect: (params: EditParams, splitTone: SplitTone | null, presetId: string | null) => void;
   onImportPreset?: (preset: Preset) => void;
-  onOpenCloneModal?: () => void;
+  onOpenMatchModal?: () => void;
+  matchDisabled?: boolean;
   onSavePreset?: () => void;
   onDeletePreset?: (id: string) => void;
   onError?: (msg: string) => void;
@@ -26,7 +27,8 @@ export default function PresetStrip({
   params,
   onSelect,
   onImportPreset,
-  onOpenCloneModal,
+  onOpenMatchModal,
+  matchDisabled,
   onSavePreset,
   onDeletePreset,
   onError,
@@ -96,15 +98,16 @@ export default function PresetStrip({
         <span>File (.xmp/.cube)</span>
       </button>
 
-      {/* Nút Hút màu từ ảnh mẫu bằng AI */}
+      {/* Chỉnh ảnh theo mẫu bằng AI */}
       <button
         type="button"
-        onClick={onOpenCloneModal}
+        onClick={onOpenMatchModal}
+        disabled={matchDisabled}
         className="flex-shrink-0 inline-flex items-center gap-1.5 rounded-xl border border-dashed border-rose-300 bg-rose-50/40 px-3 py-2 text-[12px] font-semibold text-rose-800 shadow-xs transition-all hover:border-rose-500 hover:bg-rose-100/60 active:scale-[0.97]"
-        title="Tải ảnh mẫu (TikTok, FB, Pinterest) để AI hút màu thành preset mới"
+        title="Để AI phân tích hai ảnh và tự chỉnh ánh sáng, tương phản, cân bằng trắng và màu sắc"
       >
         <Sparkles className="h-3.5 w-3.5 text-rose-600" />
-        <span>Hút màu ảnh (AI)</span>
+        <span>Chỉnh ảnh theo mẫu bằng AI</span>
       </button>
 
       {/* Nút Lưu preset khi người dùng đã tinh chỉnh thông số */}

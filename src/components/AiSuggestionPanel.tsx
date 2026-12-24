@@ -1,4 +1,4 @@
-import { useState, useMemo, useRef } from 'react';
+import { useState, useMemo } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -6,16 +6,14 @@ import {
   Loader2,
   RotateCw,
   Sparkles,
-  Upload,
   Wand2,
-  X,
 } from 'lucide-react';
 import { getWeeklyTrendingStyles, type TrendingStyle } from '@/rules/tiktokTrends';
 import { hasAiAccess, hasDemoProxy, type DemoQuota } from '@/lib/geminiApi';
 
 interface AiSuggestionPanelProps {
   onGenerate: (prompt: string) => void;
-  onMatchColor?: (refImage: HTMLImageElement) => void;
+  onOpenMatchModal: () => void;
   isLoading: boolean;
   hasApiKey: boolean;
   demoQuota?: DemoQuota | null;
@@ -24,21 +22,15 @@ interface AiSuggestionPanelProps {
 
 export default function AiSuggestionPanel({
   onGenerate,
-  onMatchColor,
+  onOpenMatchModal,
   isLoading,
   hasApiKey,
   demoQuota,
   onOpenSettings,
 }: AiSuggestionPanelProps) {
-  const [activeTab, setActiveTab] = useState<'trends' | 'match'>('trends');
   const [prompt, setPrompt] = useState('');
   const [open, setOpen] = useState(false);
   const [weekOffset, setWeekOffset] = useState(0);
-
-  // State cho Color Match
-  const [matchFile, setMatchFile] = useState<File | null>(null);
-  const [matchPreview, setMatchPreview] = useState<string | null>(null);
-  const matchInputRef = useRef<HTMLInputElement>(null);
 
   // Lấy danh sách trend theo tuần hiện tại (hoặc tuần người dùng chuyển sang)
   const trendData = useMemo(() => getWeeklyTrendingStyles(weekOffset), [weekOffset]);
@@ -63,37 +55,6 @@ export default function AiSuggestionPanel({
 
   const handleNextWeekPack = () => {
     setWeekOffset((w) => w + 1);
-  };
-
-  const handleSelectMatchFile = (file: File) => {
-    if (!file.type.startsWith('image/')) return;
-    setMatchFile(file);
-    const url = URL.createObjectURL(file);
-    setMatchPreview(url);
-  };
-
-  const handleClearMatchImage = () => {
-    setMatchFile(null);
-    if (matchPreview) URL.revokeObjectURL(matchPreview);
-    setMatchPreview(null);
-    if (matchInputRef.current) matchInputRef.current.value = '';
-  };
-
-  const handleTriggerMatch = async () => {
-    if (!matchPreview) return;
-    if (!hasApiKey && !hasAiAccess()) {
-      onOpenSettings();
-      return;
-    }
-
-    const img = new Image();
-    await new Promise((res, rej) => {
-      img.onload = () => res(img);
-      img.onerror = () => rej(new Error('Không thể tải ảnh mẫu'));
-      img.src = matchPreview;
-    });
-
-    onMatchColor?.(img);
   };
 
   return (
@@ -123,7 +84,7 @@ export default function AiSuggestionPanel({
               </span>
               {!hasApiKey && hasDemoProxy() && (
                 <span className="whitespace-nowrap rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200">
-                  {demoQuota ? `Miễn phí ${demoQuota.remaining}/${demoQuota.limit}` : 'Dùng thử miễn phí'}
+                  {demoQuota?.unlimited ? 'Không giới hạn' : demoQuota ? `Miễn phí ${demoQuota.remaining}/${demoQuota.limit}` : 'Dùng thử miễn phí'}
                 </span>
               )}
             </div>
@@ -137,34 +98,14 @@ export default function AiSuggestionPanel({
 
       {open && (
         <div className="border-t border-zinc-200/80 bg-zinc-50/40 p-4 space-y-3.5">
-          {/* Thanh chuyển đổi Tab: TikTok Hot Trend vs Khớp màu từ ảnh */}
-          <div className="flex rounded-xl bg-zinc-200/70 p-1 text-[11.5px] sm:text-[12px] font-medium">
-            <button
-              type="button"
-              onClick={() => setActiveTab('trends')}
-              className={`flex-1 whitespace-nowrap rounded-lg px-2 py-1.5 transition-all text-center ${
-                activeTab === 'trends'
-                  ? 'bg-white font-semibold text-zinc-900 shadow-2xs'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              }`}
-            >
-              🔥 Hot Trend TikTok
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('match')}
-              className={`flex-1 whitespace-nowrap rounded-lg px-2 py-1.5 transition-all text-center ${
-                activeTab === 'match'
-                  ? 'bg-white font-semibold text-rose-900 shadow-2xs'
-                  : 'text-zinc-600 hover:text-zinc-900'
-              }`}
-            >
-              🎨 Khớp màu ảnh mẫu
-            </button>
-          </div>
-
-          {activeTab === 'trends' ? (
-            /* TAB 1: TikTok Hot Trend & Custom Prompt */
+          <button
+            type="button"
+            onClick={onOpenMatchModal}
+            disabled={isLoading}
+            className="w-full rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[13px] font-semibold text-rose-900 disabled:opacity-50"
+          >
+            Chỉnh ảnh theo mẫu bằng AI
+          </button>
             <form onSubmit={handleSubmit} className="space-y-3">
               <div className="flex gap-2">
                 <input
@@ -254,88 +195,7 @@ export default function AiSuggestionPanel({
                 Bản thu nhỏ được gửi tới Gemini để phân tích. OpenAI xử lý dự phòng khi Gemini gặp lỗi kết nối hoặc hạn mức.
               </p>
             </form>
-          ) : (
-            /* TAB 2: Khớp màu 2 ảnh (Color Match) */
-            <div className="space-y-3">
-              <div>
-                <p className="text-[12px] font-medium text-zinc-700 mb-1.5">
-                  Tải ảnh mẫu bạn muốn bắt chước màu sắc:
-                </p>
-                {!matchPreview ? (
-                  <div
-                    onClick={() => matchInputRef.current?.click()}
-                    className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-zinc-300 bg-white p-4 text-center hover:border-amber-500 hover:bg-amber-50/20 transition-all"
-                  >
-                    <Upload size={18} className="text-amber-600" />
-                    <p className="text-[12px] font-medium text-zinc-800">
-                      Chọn ảnh mẫu (tải từ TikTok, FB, Pinterest...)
-                    </p>
-                    <p className="text-[10px] text-zinc-400">
-                      Hỗ trợ JPEG, PNG, WEBP
-                    </p>
-                  </div>
-                ) : (
-                  <div className="relative flex items-center gap-3 rounded-xl border border-zinc-200 bg-white p-2.5">
-                    <img
-                      src={matchPreview}
-                      alt="Ảnh mẫu"
-                      className="h-16 w-16 rounded-lg object-cover bg-zinc-100 border border-zinc-200"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[12px] font-semibold text-zinc-900 truncate">
-                        {matchFile?.name}
-                      </p>
-                      <p className="text-[11px] text-zinc-500 mt-0.5">
-                        AI sẽ so sánh với ảnh đang chỉnh và cân chỉnh màu cho khớp nhất.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={handleClearMatchImage}
-                      disabled={isLoading}
-                      className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 transition-colors"
-                      title="Chọn ảnh khác"
-                    >
-                      <X size={16} />
-                    </button>
-                  </div>
-                )}
-                <input
-                  ref={matchInputRef}
-                  type="file"
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleSelectMatchFile(f);
-                  }}
-                />
-              </div>
 
-              <button
-                type="button"
-                onClick={handleTriggerMatch}
-                disabled={isLoading || !matchPreview}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 py-2.5 text-[13px] font-bold text-zinc-950 shadow-xs hover:bg-amber-300 active:scale-[0.98] disabled:opacity-50 transition-all"
-              >
-                {isLoading ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    <span>Đang so sánh và khớp màu...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles size={16} />
-                    <span>So sánh & Khớp màu ngay</span>
-                  </>
-                )}
-              </button>
-
-              <p className="text-[11px] text-zinc-500 leading-normal">
-                Gemini phân tích bản thu nhỏ của hai ảnh. OpenAI xử lý dự phòng khi Gemini gặp lỗi kết nối hoặc hạn mức.
-              </p>
-            </div>
-          )}
         </div>
       )}
     </div>

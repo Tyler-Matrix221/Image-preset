@@ -11,8 +11,7 @@
 - **Preset & Nhập file chuyên nghiệp:** 4 preset mặc định (*Gốc*, *Tông lạnh*, *Tông ấm*, *Film nhạt*), hỗ trợ nhập file `.xmp` (Lightroom/ACR) và 3D LUT `.cube`, tự động lưu preset cá nhân vào `localStorage` và hỗ trợ xuất ra file `.xmp`.
 - **Trợ lý AI (Gemini Flash):**
   - Gợi ý màu theo **Hot Trend TikTok** (tự cập nhật theo tuần) hoặc prompt tùy chỉnh.
-  - **Hút màu ảnh mẫu (AI):** Tải 1 ảnh mẫu để tạo thành Preset mới.
-  - **Khớp màu ảnh mẫu (Color Match):** So sánh ảnh hiện tại với ảnh mẫu để bù trừ màu tự động.
+  - **Chỉnh ảnh theo mẫu bằng AI:** AI phân tích hai ảnh, đề xuất ánh sáng/màu sắc và xác định vùng da cùng vùng cần bảo vệ (móng, trang sức, mắt, tóc…). App làm mịn nhẹ có giữ biên trực tiếp trên ảnh gốc, không tạo lại khuôn mặt hay bàn tay. Xem Trước / Sau và vùng làm mịn trước khi bấm Áp dụng; hỗ trợ Hoàn tác/Làm lại. Không thay nền. Nhận diện vùng có thể chưa chính xác, cần kiểm tra bản xem trước.
   - Hỗ trợ **5 lượt AI miễn phí/ngày** qua Cloudflare Worker Proxy (`cloudflare-worker/`), hoặc nhập API Key cá nhân trong Cài đặt.
 - **Tinh chỉnh thủ công & Lịch sử:** 10 thanh ánh sáng/màu sắc + HSL 8 dải màu + nút Hoàn tác / Làm lại (Undo / Redo).
 - **Xóa vật thể:** Tô vùng cần xóa, xem thử kết quả điền nền, rồi áp dụng vào ảnh đang chỉnh. Hỗ trợ hoàn tác và xuất ở kích thước gốc.
@@ -44,5 +43,5 @@ Khi bấm **Xem thử**, ứng dụng gửi vùng ảnh lân cận và mặt n�
 - `src/lib/imageEngine.ts` — Engine WebGL (shader màu, 3D LUT trilinear, xuất ảnh đa tỷ lệ)
 - `src/lib/geminiApi.ts` — Kết nối Gemini Flash & Cloudflare Worker Proxy
 - `src/rules/` — Schema thông số (`params.ts`), Preset mặc định, `.xmp` import/export, `.cube` LUT parser, `customPresets.ts`, `tiktokTrends.ts`
-- `src/components/` — `CanvasStage`, `PresetStrip`, `AiSuggestionPanel`, `AdjustPanel`, `ControlsPanel`, `ExportModal`, `ClonePresetModal`, `SettingsModal`
+- `src/components/` — `CanvasStage`, `PresetStrip`, `AiSuggestionPanel`, `AdjustPanel`, `ControlsPanel`, `ExportModal`, `ReferencePhotoEditModal`, `SettingsModal`
 - `cloudflare-worker/` — Proxy serverless giới hạn lượt AI miễn phí theo ngày qua Cloudflare KV

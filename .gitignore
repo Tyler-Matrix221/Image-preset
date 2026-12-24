@@ -25,3 +25,8 @@ dist-ssr
 # Track documentation & prompts
 !prompts/**
 !*.md
+
+# Local API credentials and Worker state
+/api_key/
+.dev.vars*
+.wrangler/
