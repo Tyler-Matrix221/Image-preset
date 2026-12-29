@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, Pipette, RefreshCw, ScanFace, Sun } from 'lucide-react';
+import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, Pipette, RefreshCw, RotateCcw, ScanFace, Sun } from 'lucide-react';
 
 interface CanvasStageProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -32,8 +32,43 @@ export default function CanvasStage({
   const sharpening = aiPhotoEdit === 'subject-restore';
   const [compareMode, setCompareMode] = useState(false);
   const [splitPos, setSplitPos] = useState(50);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
   const wrapperRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    startDist: number;
+    startScale: number;
+    startMidX: number;
+    startMidY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
+  const panDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
+  const lastTapRef = useRef<number>(0);
+
+  const clampPan = (x: number, y: number, scale: number) => {
+    const el = wrapperRef.current;
+    if (!el || scale <= 1) return { x: 0, y: 0 };
+    const maxX = (el.clientWidth * (scale - 1)) / 2;
+    const maxY = (el.clientHeight * (scale - 1)) / 2;
+    return {
+      x: Math.min(maxX, Math.max(-maxX, x)),
+      y: Math.min(maxY, Math.max(-maxY, y)),
+    };
+  };
+
+  const resetZoom = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
 
   const updatePosition = (clientX: number) => {
     const el = wrapperRef.current;
@@ -49,39 +84,136 @@ export default function CanvasStage({
       <div
         ref={wrapperRef}
         onPointerDown={(e) => {
+          pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          e.currentTarget.setPointerCapture(e.pointerId);
+
+          // 2-finger pinch-to-zoom start
+          if (pointersRef.current.size === 2) {
+            draggingRef.current = false;
+            panDragRef.current = null;
+            if (onHoldOriginal) onHoldOriginal(false);
+            const [p1, p2] = Array.from(pointersRef.current.values());
+            pinchRef.current = {
+              startDist: Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1,
+              startScale: zoom,
+              startMidX: (p1.x + p2.x) / 2,
+              startMidY: (p1.y + p2.y) / 2,
+              startPanX: pan.x,
+              startPanY: pan.y,
+            };
+            return;
+          }
+
+          if (pointersRef.current.size > 2) return;
+
+          // Double-tap to reset zoom (when zoomed in)
+          const now = Date.now();
+          if (now - lastTapRef.current < 280 && zoom > 1.01) {
+            lastTapRef.current = 0;
+            resetZoom();
+            return;
+          }
+          lastTapRef.current = now;
+
           if (compareMode && !showOriginal) {
             draggingRef.current = true;
-            e.currentTarget.setPointerCapture(e.pointerId);
             updatePosition(e.clientX);
             return;
           }
+
+          // When zoomed in, 1-finger drag pans the image
+          if (zoom > 1.01) {
+            panDragRef.current = {
+              pointerId: e.pointerId,
+              startX: e.clientX,
+              startY: e.clientY,
+              startPanX: pan.x,
+              startPanY: pan.y,
+            };
+            return;
+          }
+
           if (!compareMode && onHoldOriginal) {
-            e.currentTarget.setPointerCapture(e.pointerId);
             onHoldOriginal(true);
           }
         }}
         onPointerMove={(e) => {
+          if (pointersRef.current.has(e.pointerId)) {
+            pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          }
+
+          // Handle 2-finger pinch zoom & pan
+          if (pointersRef.current.size === 2 && pinchRef.current) {
+            const [p1, p2] = Array.from(pointersRef.current.values());
+            const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+            const midX = (p1.x + p2.x) / 2;
+            const midY = (p1.y + p2.y) / 2;
+            const nextScale = Math.min(5, Math.max(1, pinchRef.current.startScale * (dist / pinchRef.current.startDist)));
+            if (nextScale <= 1.02) {
+              setZoom(1);
+              setPan({ x: 0, y: 0 });
+            } else {
+              const dx = midX - pinchRef.current.startMidX;
+              const dy = midY - pinchRef.current.startMidY;
+              setZoom(nextScale);
+              setPan(clampPan(pinchRef.current.startPanX + dx, pinchRef.current.startPanY + dy, nextScale));
+            }
+            return;
+          }
+
+          // Handle 1-finger pan while zoomed in
+          if (panDragRef.current && panDragRef.current.pointerId === e.pointerId) {
+            const dx = e.clientX - panDragRef.current.startX;
+            const dy = e.clientY - panDragRef.current.startY;
+            setPan(clampPan(panDragRef.current.startPanX + dx, panDragRef.current.startPanY + dy, zoom));
+            return;
+          }
+
           if (!draggingRef.current || !compareMode || showOriginal) return;
           updatePosition(e.clientX);
         }}
-        onPointerUp={() => {
+        onPointerUp={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          if (pointersRef.current.size < 2) pinchRef.current = null;
+          if (panDragRef.current?.pointerId === e.pointerId) panDragRef.current = null;
           draggingRef.current = false;
           if (!compareMode && onHoldOriginal) onHoldOriginal(false);
         }}
-        onPointerCancel={() => {
+        onPointerCancel={(e) => {
+          pointersRef.current.delete(e.pointerId);
+          if (pointersRef.current.size < 2) pinchRef.current = null;
+          if (panDragRef.current?.pointerId === e.pointerId) panDragRef.current = null;
           draggingRef.current = false;
           if (!compareMode && onHoldOriginal) onHoldOriginal(false);
         }}
         onContextMenu={(e) => e.preventDefault()}
         className={`relative flex h-full w-full items-center justify-center overflow-hidden select-none touch-none ${
-          compareMode && !showOriginal ? 'cursor-ew-resize' : 'cursor-pointer'
+          compareMode && !showOriginal ? 'cursor-ew-resize' : zoom > 1.01 ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
         }`}
-        title={compareMode ? 'Kéo để so sánh Trước / Sau' : 'Chạm giữ vào ảnh để xem ảnh gốc'}
+        title={compareMode ? 'Kéo để so sánh Trước / Sau' : 'Chạm giữ để xem ảnh gốc · Kéo 2 ngón tay để phóng to'}
       >
-        <canvas
-          ref={canvasRef}
-          className="block max-h-full max-w-full rounded-xl object-contain shadow-[0_6px_30px_rgba(0,0,0,0.12)] border border-zinc-300/60"
-        />
+        <div
+          className="relative flex h-full w-full items-center justify-center will-change-transform"
+          style={{
+            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+            transformOrigin: 'center center',
+          }}
+        >
+          <canvas
+            ref={canvasRef}
+            className="block max-h-full max-w-full rounded-xl object-contain shadow-[0_6px_30px_rgba(0,0,0,0.12)] border border-zinc-300/60"
+          />
+
+          {compareMode && !showOriginal && originalUrl && (
+            <img
+              src={originalUrl}
+              alt="Ảnh gốc"
+              draggable={false}
+              className="pointer-events-none absolute inset-0 h-full w-full rounded-xl object-contain"
+              style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
+            />
+          )}
+        </div>
 
         {showOriginal && (
           <span className="pointer-events-none absolute left-2.5 top-2.5 z-10 rounded-full bg-zinc-900/80 px-2.5 py-1 text-[11px] font-semibold text-white shadow-sm backdrop-blur-xs">
@@ -91,13 +223,6 @@ export default function CanvasStage({
 
         {compareMode && !showOriginal && originalUrl && (
           <>
-            <img
-              src={originalUrl}
-              alt="Ảnh gốc"
-              draggable={false}
-              className="pointer-events-none absolute inset-0 h-full w-full rounded-xl object-contain"
-              style={{ clipPath: `inset(0 ${100 - splitPos}% 0 0)` }}
-            />
             <div
               className="pointer-events-none absolute inset-y-0 w-0.5 bg-white shadow-[0_0_8px_rgba(0,0,0,0.45)]"
               style={{ left: `${splitPos}%` }}
@@ -113,6 +238,18 @@ export default function CanvasStage({
               Sau chỉnh
             </span>
           </>
+        )}
+
+        {zoom > 1.01 && (
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={resetZoom}
+            className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-zinc-900/85 px-3 py-1 text-[11px] font-medium text-white shadow-md backdrop-blur-xs hover:bg-zinc-900"
+          >
+            <RotateCcw size={12} />
+            <span>{zoom.toFixed(1)}x · Đặt lại</span>
+          </button>
         )}
       </div>
 

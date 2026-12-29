@@ -55,6 +55,33 @@ export default function ColorMatchDialog({
   const [showOverlay, setShowOverlay] = useState(true);
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [displayWidth, setDisplayWidth] = useState(0);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    startDist: number;
+    startScale: number;
+    startMidX: number;
+    startMidY: number;
+    startPanX: number;
+    startPanY: number;
+  } | null>(null);
+
+  const clampPan = (x: number, y: number, scale: number) => {
+    const el = viewportRef.current;
+    if (!el || scale <= 1) return { x: 0, y: 0 };
+    const maxX = (el.clientWidth * (scale - 1)) / 2;
+    const maxY = (el.clientHeight * (scale - 1)) / 2;
+    return {
+      x: Math.min(maxX, Math.max(-maxX, x)),
+      y: Math.min(maxY, Math.max(-maxY, y)),
+    };
+  };
+
+  const resetZoom = () => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  };
 
   const before = useMemo(
     () => previewRemovals(originalPreview, image, patches),
@@ -226,6 +253,26 @@ export default function ColorMatchDialog({
 
   function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
     if (event.button !== 0 || !sourceData) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    event.currentTarget.setPointerCapture(event.pointerId);
+
+    // 2-finger pinch-to-zoom & pan
+    if (pointersRef.current.size === 2) {
+      strokeRef.current = null;
+      const [p1, p2] = Array.from(pointersRef.current.values());
+      pinchRef.current = {
+        startDist: Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1,
+        startScale: zoom,
+        startMidX: (p1.x + p2.x) / 2,
+        startMidY: (p1.y + p2.y) / 2,
+        startPanX: pan.x,
+        startPanY: pan.y,
+      };
+      return;
+    }
+
+    if (pointersRef.current.size > 2) return;
+
     const pt = getPoint(event);
 
     if (tool === 'wand') {
@@ -244,11 +291,32 @@ export default function ColorMatchDialog({
 
     // Brush or erase
     strokeRef.current = { pointerId: event.pointerId, point: pt };
-    event.currentTarget.setPointerCapture(event.pointerId);
     paintMaskLine(event, pt, pt, tool === 'erase');
   }
 
   function handlePointerMove(event: PointerEvent<HTMLCanvasElement>) {
+    if (pointersRef.current.has(event.pointerId)) {
+      pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    }
+
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const [p1, p2] = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+      const midX = (p1.x + p2.x) / 2;
+      const midY = (p1.y + p2.y) / 2;
+      const nextScale = Math.min(5, Math.max(1, pinchRef.current.startScale * (dist / pinchRef.current.startDist)));
+      if (nextScale <= 1.02) {
+        setZoom(1);
+        setPan({ x: 0, y: 0 });
+      } else {
+        const dx = midX - pinchRef.current.startMidX;
+        const dy = midY - pinchRef.current.startMidY;
+        setZoom(nextScale);
+        setPan(clampPan(pinchRef.current.startPanX + dx, pinchRef.current.startPanY + dy, nextScale));
+      }
+      return;
+    }
+
     const stroke = strokeRef.current;
     if (!stroke || stroke.pointerId !== event.pointerId) return;
     const end = getPoint(event);
@@ -257,6 +325,8 @@ export default function ColorMatchDialog({
   }
 
   function handlePointerEnd(event: PointerEvent<HTMLCanvasElement>) {
+    pointersRef.current.delete(event.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
     if (strokeRef.current?.pointerId === event.pointerId) {
       strokeRef.current = null;
     }
@@ -315,21 +385,37 @@ export default function ColorMatchDialog({
         </div>
 
         {/* Vùng hiển thị ảnh */}
-        <div className="flex min-h-0 flex-1 flex-col bg-zinc-100 p-2 sm:p-4">
-          <div ref={viewportRef} className="grid min-h-0 flex-1 place-items-center">
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-zinc-100 p-2 sm:p-4">
+          <div ref={viewportRef} className="grid min-h-0 flex-1 place-items-center overflow-hidden">
             <canvas
               ref={displayRef}
               width={before.width}
               height={before.height}
-              style={{ width: displayWidth, height: 'auto' }}
+              style={{
+                width: displayWidth,
+                height: 'auto',
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                transformOrigin: 'center center',
+              }}
               aria-label="Ảnh để chọn vùng và lấy màu mẫu"
-              className="block cursor-crosshair touch-none rounded-md shadow-sm"
+              className="block cursor-crosshair touch-none rounded-md shadow-sm will-change-transform"
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={handlePointerEnd}
+              onPointerCancel={handlePointerEnd}
               onLostPointerCapture={handlePointerEnd}
             />
           </div>
+          {zoom > 1.01 && (
+            <button
+              type="button"
+              onClick={resetZoom}
+              className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-zinc-900/85 px-3 py-1 text-[11px] font-medium text-white shadow-md backdrop-blur-xs hover:bg-zinc-900"
+            >
+              <RotateCcw size={12} />
+              <span>{zoom.toFixed(1)}x · Đặt lại</span>
+            </button>
+          )}
         </div>
 
         {/* Thanh công cụ & Tinh chỉnh */}
