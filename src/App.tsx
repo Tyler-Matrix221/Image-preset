@@ -16,6 +16,7 @@ import { detectSubjectMask } from '@/lib/subjectSharpness';
 import { buildFaceRetouchMask } from '@/lib/faceRetouch';
 import type { SunlightEffect } from '@/lib/sunlight';
 import ObjectRemovalDialog from '@/components/ObjectRemovalDialog';
+import ColorMatchDialog from '@/components/ColorMatchDialog';
 import { fullSizeRemovalSource, previewRemovals, requestMaskedEdit, type RemovalPatch } from '@/lib/objectRemoval';
 import CanvasStage from '@/components/CanvasStage';
 import { BottomActionBar, IntensityBar } from '@/components/ControlsPanel';
@@ -120,6 +121,7 @@ export default function App() {
   const [showOriginal, setShowOriginal] = useState(false);
 
   const [removalOpen, setRemovalOpen] = useState(false);
+  const [colorMatchOpen, setColorMatchOpen] = useState(false);
   const [aiPhotoEdit, setAiPhotoEdit] = useState<'face' | 'subject-restore' | null>(null);
   const aiPhotoRequestRef = useRef<AbortController | null>(null);
   const currentPanelRef = useRef(panel);
@@ -204,6 +206,7 @@ export default function App() {
   const applyRemoval = (patch: RemovalPatch) => {
     commitPhotoEdit((entry) => ({ ...entry, patches: [...entry.patches, patch] }));
     setRemovalOpen(false);
+    setColorMatchOpen(false);
   };
 
   const applySunlight = (effect: SunlightEffect | null) => {
@@ -827,6 +830,7 @@ export default function App() {
             onSubjectSharpness={() => handleAiPhotoEdit('subject-restore')}
             onFaceRetouch={() => handleAiPhotoEdit('face')}
             aiPhotoEdit={aiPhotoEdit}
+            onColorMatch={() => setColorMatchOpen(true)}
             onRemoveObjects={() => {
               if (hasDemoProxy()) setRemovalOpen(true);
               else setError('Máy chủ chưa cấu hình tính năng Xóa vật thể.');
@@ -965,6 +969,16 @@ export default function App() {
           renderPreview={renderEditedPhoto}
           onApply={applySunlight}
           onClose={() => setSunlightOpen(false)}
+        />
+      )}
+
+      {colorMatchOpen && activeMode === 'color' && previewSrc && fullImageRef.current && (
+        <ColorMatchDialog
+          image={fullImageRef.current}
+          originalPreview={previewSrc}
+          patches={patches}
+          onApply={applyRemoval}
+          onClose={() => setColorMatchOpen(false)}
         />
       )}
 

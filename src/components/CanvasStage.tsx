@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, RefreshCw, ScanFace, Sun } from 'lucide-react';
+import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, Pipette, RefreshCw, ScanFace, Sun } from 'lucide-react';
 
 interface CanvasStageProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -8,6 +8,7 @@ interface CanvasStageProps {
   onHoldOriginal?: (pressed: boolean) => void;
   onChangePhoto?: () => void;
   onRemoveObjects?: () => void;
+  onColorMatch?: () => void;
   onSunlight?: () => void;
   onSubjectSharpness?: () => void;
   onFaceRetouch?: () => void;
@@ -21,6 +22,7 @@ export default function CanvasStage({
   onHoldOriginal,
   onChangePhoto,
   onRemoveObjects,
+  onColorMatch,
   onSunlight,
   onSubjectSharpness,
   onFaceRetouch,
@@ -150,6 +152,17 @@ export default function CanvasStage({
             >
               <Sun size={12} />
               <span>Tia nắng</span>
+            </button>
+          )}
+          {onColorMatch && (
+            <button
+              type="button"
+              onClick={onColorMatch}
+              title="Chọn vùng bằng Đũa thần/Cọ rồi lấy màu gốc để cân bằng màu tự động"
+              className="inline-flex items-center gap-1 rounded-full border border-zinc-200 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-xs backdrop-blur-xs transition-colors hover:bg-white"
+            >
+              <Pipette size={12} />
+              <span>Cân màu vùng</span>
             </button>
           )}
           {onRemoveObjects && (
