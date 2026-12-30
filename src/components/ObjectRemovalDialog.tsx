@@ -119,7 +119,7 @@ export default function ObjectRemovalDialog({ image, originalPreview, patches, o
   }
 
   async function handlePreview() {
-    if (!signedIn || !mask || !painted || requestRef.current || strokeRef.current) return;
+    if (!mask || !painted || requestRef.current || strokeRef.current) return;
     const request = new AbortController();
     requestRef.current = request;
     setBusy(true);
@@ -251,16 +251,10 @@ export default function ObjectRemovalDialog({ image, originalPreview, patches, o
                     <option value={2048}>2K</option>
                   </select>
                 </label>
-                {signedIn ? (
-                  <button type="button" className={primary + ' ml-auto'} disabled={!painted || busy} onClick={handlePreview}>
-                    {busy && <LoaderCircle size={14} className="animate-spin" />}
-                    {busy ? 'Đang xóa…' : 'Xem thử'}
-                  </button>
-                ) : (
-                  <button type="button" className={primary + ' ml-auto'} disabled={signingIn} onClick={handleSignIn}>
-                    {signingIn ? 'Đang đăng nhập…' : 'Đăng nhập Google'}
-                  </button>
-                )}
+                <button type="button" className={primary + ' ml-auto'} disabled={!painted || busy} onClick={handlePreview}>
+                  {busy && <LoaderCircle size={14} className="animate-spin" />}
+                  {busy ? 'Đang xóa…' : 'Xem thử'}
+                </button>
               </div>
               <p role="status" className="text-[11px] text-zinc-600">
                 {busy ? 'Đang xử lý' : 'Xem thử gửi vùng ảnh lân cận và mặt nạ đến OpenAI qua máy chủ ứng dụng.'}

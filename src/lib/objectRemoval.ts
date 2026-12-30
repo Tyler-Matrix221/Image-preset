@@ -268,8 +268,7 @@ export async function requestMaskedEdit({
   mode: MaskedEditMode;
 }): Promise<RemovalPatch> {
   if (!DEMO_PROXY_URL) throw new Error('Máy chủ chưa cấu hình dịch vụ chỉnh ảnh.');
-  const token = await getFirebaseIdToken();
-  if (!token) throw new Error('Phiên đăng nhập đã hết hạn. Hãy đăng nhập Google lại.');
+  const token = await getFirebaseIdToken().catch(() => null);
   if (signal.aborted) throw signal.reason;
   const crop = selectionCrop(image, mask);
   const scale = size / Math.max(crop.width, crop.height);
@@ -306,14 +305,14 @@ export async function requestMaskedEdit({
   signal.throwIfAborted();
   const response = await fetch(`${DEMO_PROXY_URL}/${route}`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${token}` },
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     body: form,
     signal,
   });
 
   const data: { image?: string; mimeType?: string; error?: string } | null = await response.json().catch(() => null);
   if (!response.ok) {
-    if (response.status === 401) throw new Error('Phiên đăng nhập đã hết hạn. Hãy đăng nhập Google lại.');
+    if (response.status === 401) throw new Error(data?.error || 'Máy chủ yêu cầu cập nhật Worker để dùng không cần đăng nhập.');
     if ((response.status === 400 && data?.error === 'Invalid JSON body')
       || (mode === 'subject-restore' && response.status === 404)) {
       throw new Error('Worker đang chạy phiên bản cũ. Cần cập nhật Worker để xử lý ảnh và mặt nạ.');

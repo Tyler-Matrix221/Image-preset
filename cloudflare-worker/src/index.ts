@@ -191,16 +191,18 @@ export default {
     if ((url.pathname === '/object-removal' || faceRetouch || subjectRestore) && request.method === 'POST') {
       const headers = { ...cors, 'Cache-Control': 'no-store' };
       const tool = subjectRestore ? 'Lấy nét chủ thể bằng AI' : faceRetouch ? 'Chỉnh gương mặt' : 'Xóa vật thể';
-      if (!verifiedUser) {
-        return Response.json({ error: `Đăng nhập Google để sử dụng ${tool}.` }, { status: 401, headers });
-      }
       const apiKey = geminiRestore ? env.GEMINI_API_KEY : env.OPENAI_API_KEY;
       if (!apiKey || !env.OBJECT_REMOVAL_QUOTA) {
         return Response.json({ error: `Máy chủ chưa cấu hình tính năng ${tool}.` }, { status: 503, headers });
       }
-      const configuredLimit = Number(env.AUTH_DAILY_LIMIT || 15);
-      const limit = Number.isSafeInteger(configuredLimit) && configuredLimit > 0 ? configuredLimit : 15;
-      const quota = env.OBJECT_REMOVAL_QUOTA.get(env.OBJECT_REMOVAL_QUOTA.idFromName(verifiedUser.uid));
+      const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
+      const configuredAuthLimit = Number(env.AUTH_DAILY_LIMIT || 15);
+      const configuredGuestLimit = Number(env.DAILY_LIMIT || 5);
+      const limit = verifiedUser
+        ? (Number.isSafeInteger(configuredAuthLimit) && configuredAuthLimit > 0 ? configuredAuthLimit : 15)
+        : (Number.isSafeInteger(configuredGuestLimit) && configuredGuestLimit > 0 ? configuredGuestLimit : 5);
+      const quotaSubject = verifiedUser ? verifiedUser.uid : `ip:${clientIp}`;
+      const quota = env.OBJECT_REMOVAL_QUOTA.get(env.OBJECT_REMOVAL_QUOTA.idFromName(quotaSubject));
       return handleMaskedImageEdit(request, apiKey, () => isUnlimitedAdmin(verifiedUser)
         ? Promise.resolve(new Response(null, { status: 204 }))
         : quota.fetch('https://quota.internal/reserve', {
