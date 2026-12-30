@@ -139,28 +139,6 @@ export default function ColorMatchDialog({
     [livePatch, originalPreview, image, patches],
   );
 
-  // Sync overlay canvas whenever mask changes
-  useEffect(() => {
-    const ctx = overlayCanvas.getContext('2d');
-    if (!ctx) return;
-    const img = ctx.createImageData(before.width, before.height);
-    const out = img.data;
-    const mask = maskRef.current;
-    let any = false;
-    for (let i = 0; i < mask.length; i++) {
-      if (mask[i] >= 32) {
-        any = true;
-        const off = i * 4;
-        out[off] = 59;      // blue-500
-        out[off + 1] = 130;
-        out[off + 2] = 246;
-        out[off + 3] = 110;
-      }
-    }
-    ctx.putImageData(img, 0, 0);
-    setHasSelection(any);
-  }, [maskVersion, overlayCanvas, before.width, before.height]);
-
   const redraw = useCallback(() => {
     const ctx = displayRef.current?.getContext('2d');
     if (!ctx) return;
@@ -169,7 +147,7 @@ export default function ColorMatchDialog({
     ctx.drawImage(base, 0, 0);
 
     // Draw selection overlay if enabled (dimmer when previewing result)
-    if (showOverlay && hasSelection && !holdOriginal) {
+    if (showOverlay && !holdOriginal) {
       ctx.save();
       ctx.globalAlpha = after ? 0.35 : 0.75;
       ctx.drawImage(overlayCanvas, 0, 0);
@@ -193,7 +171,30 @@ export default function ColorMatchDialog({
       ctx.stroke();
       ctx.restore();
     }
-  }, [before, after, holdOriginal, showOverlay, hasSelection, overlayCanvas, sample]);
+  }, [before, after, holdOriginal, showOverlay, overlayCanvas, sample, maskVersion]);
+
+  // Sync overlay canvas whenever maskVersion changes (e.g. magic wand, clear, stroke end)
+  useEffect(() => {
+    const ctx = overlayCanvas.getContext('2d');
+    if (!ctx) return;
+    const img = ctx.createImageData(before.width, before.height);
+    const out = img.data;
+    const mask = maskRef.current;
+    let any = false;
+    for (let i = 0; i < mask.length; i++) {
+      if (mask[i] >= 32) {
+        any = true;
+        const off = i * 4;
+        out[off] = 59;      // blue-500
+        out[off + 1] = 130;
+        out[off + 2] = 246;
+        out[off + 3] = 110;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    setHasSelection(any);
+    redraw();
+  }, [maskVersion, overlayCanvas, before.width, before.height, redraw]);
 
   useEffect(redraw, [redraw]);
 
@@ -254,7 +255,26 @@ export default function ColorMatchDialog({
         }
       }
     }
-    setMaskVersion((v) => v + 1);
+
+    // Fast live visual feedback on overlayCanvas without recomputing full color patch on every move
+    const octx = overlayCanvas.getContext('2d');
+    if (octx) {
+      octx.save();
+      octx.globalCompositeOperation = eraseMode ? 'destination-out' : 'source-over';
+      octx.fillStyle = 'rgba(59, 130, 246, 0.43)';
+      octx.strokeStyle = 'rgba(59, 130, 246, 0.43)';
+      octx.lineWidth = radius * 2;
+      octx.lineCap = 'round';
+      octx.beginPath();
+      octx.moveTo(start.x, start.y);
+      octx.lineTo(end.x, end.y);
+      octx.stroke();
+      octx.beginPath();
+      octx.arc(end.x, end.y, radius, 0, Math.PI * 2);
+      octx.fill();
+      octx.restore();
+      redraw();
+    }
   }
 
   function handlePointerDown(event: PointerEvent<HTMLCanvasElement>) {
@@ -335,6 +355,7 @@ export default function ColorMatchDialog({
     if (pointersRef.current.size < 2) pinchRef.current = null;
     if (strokeRef.current?.pointerId === event.pointerId) {
       strokeRef.current = null;
+      setMaskVersion((v) => v + 1);
     }
   }
 
