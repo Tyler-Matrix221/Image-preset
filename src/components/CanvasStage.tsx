@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, Pipette, RefreshCw, RotateCcw, ScanFace, Sun } from 'lucide-react';
+import { Columns2, Eraser, Focus, LoaderCircle, MoveHorizontal, Pipette, RefreshCw, RotateCcw, ScanFace, Sun, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface CanvasStageProps {
   canvasRef: React.RefObject<HTMLCanvasElement>;
@@ -68,6 +68,12 @@ export default function CanvasStage({
   const resetZoom = () => {
     setZoom(1);
     setPan({ x: 0, y: 0 });
+  };
+
+  const applyZoom = (next: number) => {
+    const clamped = Math.min(5, Math.max(1, Math.round(next * 10) / 10));
+    setZoom(clamped);
+    setPan((prev) => (clamped <= 1.01 ? { x: 0, y: 0 } : clampPan(prev.x, prev.y, clamped)));
   };
 
   const updatePosition = (clientX: number) => {
@@ -240,16 +246,54 @@ export default function CanvasStage({
           </>
         )}
 
-        {zoom > 1.01 && (
-          <button
-            type="button"
+        {originalUrl && !showOriginal && (
+          <div
             onPointerDown={(e) => e.stopPropagation()}
-            onClick={resetZoom}
-            className="absolute bottom-3 left-1/2 z-20 inline-flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-zinc-900/85 px-3 py-1 text-[11px] font-medium text-white shadow-md backdrop-blur-xs hover:bg-zinc-900"
+            className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-zinc-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-medium text-zinc-700 shadow-sm backdrop-blur-xs"
           >
-            <RotateCcw size={12} />
-            <span>{zoom.toFixed(1)}x · Đặt lại</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => applyZoom(zoom - 0.5)}
+              disabled={zoom <= 1}
+              aria-label="Thu nhỏ ảnh"
+              className="rounded-full p-0.5 text-zinc-600 hover:bg-zinc-100 disabled:opacity-35"
+            >
+              <ZoomOut size={13} />
+            </button>
+            <input
+              type="range"
+              min={1}
+              max={5}
+              step={0.1}
+              value={zoom}
+              aria-label="Thanh trượt phóng to thu nhỏ ảnh"
+              onChange={(e) => applyZoom(Number(e.target.value))}
+              className="h-1.5 w-24 cursor-pointer accent-amber-500 sm:w-28"
+            />
+            <button
+              type="button"
+              onClick={() => applyZoom(zoom + 0.5)}
+              disabled={zoom >= 5}
+              aria-label="Phóng to ảnh"
+              className="rounded-full p-0.5 text-zinc-600 hover:bg-zinc-100 disabled:opacity-35"
+            >
+              <ZoomIn size={13} />
+            </button>
+            <span className="min-w-[2.4rem] text-center tabular-nums text-[11px] text-zinc-600">
+              {Math.round(zoom * 100)}%
+            </span>
+            {zoom > 1.01 && (
+              <button
+                type="button"
+                onClick={resetZoom}
+                aria-label="Đặt lại mức thu phóng"
+                className="inline-flex items-center gap-0.5 rounded-full bg-zinc-900 px-2 py-0.5 text-[10px] font-medium text-white hover:bg-zinc-800"
+              >
+                <RotateCcw size={10} />
+                <span>100%</span>
+              </button>
+            )}
+          </div>
         )}
       </div>
 
